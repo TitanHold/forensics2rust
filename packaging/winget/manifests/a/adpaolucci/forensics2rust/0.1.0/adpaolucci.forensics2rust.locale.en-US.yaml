@@ -5,11 +5,11 @@ PackageVersion: 0.1.0
 PackageLocale: en-US
 Publisher: adpaolucci
 PublisherUrl: https://github.com/adpaolucci
-PublisherSupportUrl: https://github.com/adpaolucci/forensics2rust/issues
+PublisherSupportUrl: https://github.com/TitanHold/forensics2rust/issues
 PackageName: Forensics2Rust
 PackageUrl: https://guap.ca/forensics2rust/
 License: Apache-2.0
-LicenseUrl: https://github.com/adpaolucci/forensics2rust/blob/main/LICENSE
+LicenseUrl: https://github.com/TitanHold/forensics2rust/blob/main/LICENSE
 Copyright: Copyright (c) 2026 adpaolucci
 ShortDescription: 100% pure-Rust 45-tool read-only Windows DFIR suite with Win32 (WinSafe) & Iced GUIs, CLI, and MCP server.
 Description: >-
@@ -27,9 +27,9 @@ Tags:
   - cli
   - gui
   - mcp
-ReleaseNotesUrl: https://github.com/adpaolucci/forensics2rust/releases/tag/v0.1.0
+ReleaseNotesUrl: https://github.com/TitanHold/forensics2rust/releases/tag/v0.1.0
 Documentations:
   - DocumentLabel: Project Wiki
-    DocumentUrl: https://github.com/adpaolucci/forensics2rust/wiki
+    DocumentUrl: https://github.com/TitanHold/forensics2rust/wiki
 ManifestType: defaultLocale
 ManifestVersion: 1.9.0

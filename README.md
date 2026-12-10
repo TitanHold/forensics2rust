@@ -1,6 +1,6 @@
 # `forensics2rust` — 45-Tool Pure-Rust Read-Only Windows DFIR Suite
 
-Part of the **GUAP** Ecosystem (`guap.ca`) • [**Project Hub & Web Documentation: https://guap.ca/forensics2rust/**](https://guap.ca/forensics2rust/) • [**Project Wiki**](https://github.com/adpaolucci/forensics2rust/wiki)
+Part of the **GUAP** Ecosystem (`guap.ca`) • [**Project Hub & Web Documentation: https://guap.ca/forensics2rust/**](https://guap.ca/forensics2rust/) • [**Project Wiki**](https://github.com/TitanHold/forensics2rust/wiki)
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Rust: 2024](https://img.shields.io/badge/Rust-2024%20(1.89%2B)-orange.svg)](Cargo.toml)
@@ -12,7 +12,7 @@ Part of the **GUAP** Ecosystem (`guap.ca`) • [**Project Hub & Web Documentatio
 
 Ready-to-submit **WinGet** & **Homebrew** manifests live in [`packaging/`](packaging/README.md).
 
-**`forensics2rust`** is a 100% pure-Rust, **strictly read-only 45-tool Windows Digital Forensics and Incident Response (DFIR) suite** built on [`guap-kit`](https://github.com/adpaolucci/guap-kit). It unifies EVTX Event Log parsing, live and offline Registry hive (`regf`/`hbin`) analysis, ESE `SRUDB.dat` telemetry, execution/shell/USB/VSS artifacts, Minidump (`MDMP`) / WER crash triage, and Windows Update/Defender/SecurityCenter2 posture in four cohesive interfaces:
+**`forensics2rust`** is a 100% pure-Rust, **strictly read-only 45-tool Windows Digital Forensics and Incident Response (DFIR) suite** built on [`guap-kit`](https://github.com/TitanHold/guap-kit). It unifies EVTX Event Log parsing, live and offline Registry hive (`regf`/`hbin`) analysis, ESE `SRUDB.dat` telemetry, execution/shell/USB/VSS artifacts, Minidump (`MDMP`) / WER crash triage, and Windows Update/Defender/SecurityCenter2 posture in four cohesive interfaces:
 1. **`forensics2rust-win32`** (**WinSafe `0.0.29`**) — Native zero-GPU Win32 virtual list console (`LVS_OWNERDATA`, ComCtl v6, Per-Monitor DPI v2) safe over RDP and elevated DFIR triage sessions.
 2. **`forensics2rust-iced`** (**Iced `0.14`**) — Cross-platform retained-mode GUI (`wgpu` + `tiny-skia` CPU fallback) for offline artifact triage on Windows, Linux, and macOS.
 3. **`forensics2rust`** — Unified `clap` CLI exposing all 45 read-only subcommands, `GuapQuery` filtering (`--filter` / `--query`), `diff`, multi-table `export` bundles, and `diag`.
@@ -201,17 +201,17 @@ Emitted binaries in `target/release/`:
 
 ## Wiki Documentation
 
-Browse the full [`forensics2rust` Project Wiki](https://github.com/adpaolucci/forensics2rust/wiki):
-- [Architecture](https://github.com/adpaolucci/forensics2rust/wiki/Architecture)
-- [Forensic Parsers & 45-Tool Matrix](https://github.com/adpaolucci/forensics2rust/wiki/Forensic-Parsers-and-45-Tool-Matrix)
-- [CLI Reference](https://github.com/adpaolucci/forensics2rust/wiki/CLI-Reference)
-- [Dual-GUI Guide (Win32 & Iced)](https://github.com/adpaolucci/forensics2rust/wiki/Dual-GUI-Guide)
-- [GUI Framework Decision & Comparison](https://github.com/adpaolucci/forensics2rust/wiki/GUI-Framework-Decision-and-Comparison)
-- [MCP Server Guide](https://github.com/adpaolucci/forensics2rust/wiki/MCP-Server-Guide)
-- [Reports & Forensic Exports](https://github.com/adpaolucci/forensics2rust/wiki/Reports-and-Forensic-Exports)
-- [Validation Rules & Status Codes](https://github.com/adpaolucci/forensics2rust/wiki/Validation-Rules-and-Status-Codes)
-- [Building, Testing & CI/CD](https://github.com/adpaolucci/forensics2rust/wiki/Building-Testing-and-CI-CD)
-- [Security & Stability](https://github.com/adpaolucci/forensics2rust/wiki/Security-and-Stability)
+Browse the full [`forensics2rust` Project Wiki](https://github.com/TitanHold/forensics2rust/wiki):
+- [Architecture](https://github.com/TitanHold/forensics2rust/wiki/Architecture)
+- [Forensic Parsers & 45-Tool Matrix](https://github.com/TitanHold/forensics2rust/wiki/Forensic-Parsers-and-45-Tool-Matrix)
+- [CLI Reference](https://github.com/TitanHold/forensics2rust/wiki/CLI-Reference)
+- [Dual-GUI Guide (Win32 & Iced)](https://github.com/TitanHold/forensics2rust/wiki/Dual-GUI-Guide)
+- [GUI Framework Decision & Comparison](https://github.com/TitanHold/forensics2rust/wiki/GUI-Framework-Decision-and-Comparison)
+- [MCP Server Guide](https://github.com/TitanHold/forensics2rust/wiki/MCP-Server-Guide)
+- [Reports & Forensic Exports](https://github.com/TitanHold/forensics2rust/wiki/Reports-and-Forensic-Exports)
+- [Validation Rules & Status Codes](https://github.com/TitanHold/forensics2rust/wiki/Validation-Rules-and-Status-Codes)
+- [Building, Testing & CI/CD](https://github.com/TitanHold/forensics2rust/wiki/Building-Testing-and-CI-CD)
+- [Security & Stability](https://github.com/TitanHold/forensics2rust/wiki/Security-and-Stability)
 
 ## License
 

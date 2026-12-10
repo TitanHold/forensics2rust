@@ -2,7 +2,7 @@
   "name": "Forensics2Rust DFIR Suite",
   "version": "0.1.0",
   "description": "100% pure-Rust 45-tool read-only Windows DFIR suite (EVTX, Registry, SRUM, Artifacts, Crash, Posture) with Win32 (WinSafe) & Iced 0.14 GUIs, CLI, and read-only MCP server.",
-  "repository": "https://github.com/adpaolucci/forensics2rust",
+  "repository": "https://github.com/TitanHold/forensics2rust",
   "homepage": "https://guap.ca/forensics2rust/",
   "license": "Apache-2.0",
   "binaries": [

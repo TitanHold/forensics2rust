@@ -3,7 +3,7 @@
 name: forensics2rust-mcp
 version: "0.1.0"
 description: "100% pure-Rust 45-tool read-only Windows DFIR suite (EVTX, Registry, SRUM, Artifacts, Crash, Posture) with JSON-RPC 2.0 stdio MCP server"
-repository: "https://github.com/adpaolucci/forensics2rust"
+repository: "https://github.com/TitanHold/forensics2rust"
 license: "Apache-2.0"
 
 entrypoint:
