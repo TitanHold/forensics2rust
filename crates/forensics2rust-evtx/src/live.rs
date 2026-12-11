@@ -149,6 +149,7 @@ fn format_guid(g: &GUID) -> String {
 /// # Safety
 /// `buf` must hold a valid `EVT_VARIANT` initialized by `wevtapi`, and any embedded
 /// pointers (`StringVal`, `GuidVal`) must point within `buf`.
+// SAFETY: Caller upholds the `buf` alignment, initialization, and interior-pointer invariants documented above.
 unsafe fn decode_evt_variant(buf: &[u64]) -> Option<EvtVar> {
     let byte_len = std::mem::size_of_val(buf);
     if byte_len < std::mem::size_of::<EVT_VARIANT>() {
@@ -603,6 +604,7 @@ pub(crate) fn enumerate_channels() -> Result<(Vec<ChannelMetadata>, Vec<Diagnost
 
     for ch_name in names {
         let ch_h = HSTRING::from(ch_name.as_str());
+        // SAFETY: `ch_h` is a valid NUL-terminated UTF-16 `HSTRING`; `EvtOpenChannelConfig` returns an owned handle on success.
         let cfg_res = unsafe { EvtOpenChannelConfig(None, &ch_h, 0) };
         let mut meta = ChannelMetadata {
             channel_name: ch_name.clone(),
@@ -670,6 +672,7 @@ pub(crate) fn enumerate_channels() -> Result<(Vec<ChannelMetadata>, Vec<Diagnost
         }
 
         // Best-effort EvtOpenLog stats (may be restricted for Security or enabled Analytic/Debug)
+        // SAFETY: `ch_h` is a valid NUL-terminated UTF-16 `HSTRING`; `EvtOpenLog` returns an owned handle wrapped in `EvtHandle`.
         if let Ok(log) = unsafe { EvtOpenLog(None, &ch_h, windows::Win32::System::EventLog::EvtOpenChannelPath.0) } {
             let log_guard = EvtHandle(log);
             if let Some(EvtVar::U64(cnt)) = get_log_prop(log_guard.raw(), EvtLogNumberOfLogRecords) {
@@ -747,6 +750,7 @@ pub(crate) fn enumerate_sources() -> Result<(Vec<SourceMetadata>, Vec<Diagnostic
 
     for pub_id in publisher_ids {
         let pub_h = HSTRING::from(pub_id.as_str());
+        // SAFETY: `pub_h` is a valid NUL-terminated UTF-16 `HSTRING`; `EvtOpenPublisherMetadata` returns an owned handle on success.
         let meta_res = unsafe { EvtOpenPublisherMetadata(None, &pub_h, None, 0, 0) };
         match meta_res {
             Ok(meta_h) => {
