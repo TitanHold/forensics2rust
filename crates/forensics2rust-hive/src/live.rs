@@ -153,6 +153,7 @@ mod imp {
             let mut wide: Vec<u16> = subkey.encode_utf16().collect();
             wide.push(0);
             let mut out = HKEY::default();
+            // SAFETY: `parent` is a valid open or predefined `HKEY`, `wide` is NUL-terminated UTF-16 alive for the call, and `out` is a valid stack out-pointer.
             let err = unsafe { RegOpenKeyExW(parent, PCWSTR(wide.as_ptr()), None, sam, &mut out) };
             if err == ERROR_SUCCESS {
                 Ok(Self {
@@ -169,6 +170,7 @@ mod imp {
         #[allow(unsafe_code)]
         fn drop(&mut self) {
             if self.owned && !self.handle.is_invalid() {
+                // SAFETY: `self.handle` was opened by `RegOpenKeyExW` (`self.owned == true`), is non-invalid, and is closed at most once on drop.
                 unsafe {
                     let _ = RegCloseKey(self.handle);
                 }
@@ -209,6 +211,7 @@ mod imp {
         let mut max_val_data_len: u32 = 0;
         let mut last_write = FILETIME::default();
 
+        // SAFETY: `key.handle` is a valid open or predefined `HKEY` and all `Some(&mut ...)` arguments point to initialized stack scalars.
         let err = unsafe {
             RegQueryInfoKeyW(
                 key.handle,
@@ -240,6 +243,7 @@ mod imp {
             let mut val_type: u32 = 0;
             let mut data_len = data_buf.len() as u32;
 
+            // SAFETY: `key.handle` is a valid `HKEY`, `name_buf` has `name_len` writable `u16` elements, and `data_buf` has `data_len` writable bytes.
             let v_err = unsafe {
                 RegEnumValueW(
                     key.handle,
@@ -308,6 +312,7 @@ mod imp {
 
         loop {
             let mut name_len = name_buf.len() as u32;
+            // SAFETY: `key.handle` is a valid `HKEY` and `name_buf` has `name_len` writable `u16` elements.
             let err = unsafe {
                 RegEnumKeyExW(
                     key.handle,

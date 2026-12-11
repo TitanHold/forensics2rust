@@ -50,6 +50,7 @@ struct ComGuard {
 
 impl ComGuard {
     fn init_multithreaded() -> Result<Self, ForensicError> {
+        // SAFETY: `CoInitializeEx` initializes COM on the calling thread with `COINIT_MULTITHREADED` and no reserved pointer.
         let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         if hr == S_OK || hr == S_FALSE {
             Ok(Self { should_uninit: true })
@@ -67,6 +68,7 @@ impl ComGuard {
 impl Drop for ComGuard {
     fn drop(&mut self) {
         if self.should_uninit {
+            // SAFETY: Paired 1:1 with a successful `S_OK`/`S_FALSE` `CoInitializeEx` on the current thread.
             unsafe { CoUninitialize() };
         }
     }
@@ -82,6 +84,7 @@ impl VariantGuard {
 
 impl Drop for VariantGuard {
     fn drop(&mut self) {
+        // SAFETY: `self.0` is an initialized `VARIANT` owned by `VariantGuard` and cleared once on drop.
         unsafe {
             let _ = VariantClear(&mut self.0);
         }
@@ -92,6 +95,7 @@ struct SafeArrayAccessGuard(*const SAFEARRAY);
 
 impl Drop for SafeArrayAccessGuard {
     fn drop(&mut self) {
+        // SAFETY: `self.0` was locked with a successful `SafeArrayAccessData` call and is unlocked once on drop.
         unsafe {
             let _ = SafeArrayUnaccessData(self.0);
         }
@@ -99,6 +103,7 @@ impl Drop for SafeArrayAccessGuard {
 }
 
 fn ensure_com_security() -> Result<(), ForensicError> {
+    // SAFETY: COM is initialized on the calling thread; `CoInitializeSecurity` configures process-default COM security with no raw pointers.
     let sec_hr = unsafe {
         CoInitializeSecurity(
             None,
@@ -124,7 +129,9 @@ fn ensure_com_security() -> Result<(), ForensicError> {
 }
 
 fn connect_wmi_namespace(namespace: &str) -> Result<IWbemServices, windows::core::Error> {
+    // SAFETY: COM is initialized; `CoCreateInstance` creates an in-proc `WbemLocator` instance.
     let locator: IWbemLocator = unsafe { CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER)? };
+    // SAFETY: `locator` is a valid `IWbemLocator` COM interface and all `BSTR` arguments live for the call.
     let services = unsafe {
         locator.ConnectServer(
             &BSTR::from(namespace),
@@ -136,6 +143,7 @@ fn connect_wmi_namespace(namespace: &str) -> Result<IWbemServices, windows::core
             None,
         )?
     };
+    // SAFETY: `services` is a valid `IWbemServices` proxy on which `CoSetProxyBlanket` sets impersonation security.
     unsafe {
         CoSetProxyBlanket(
             &services,
@@ -152,6 +160,7 @@ fn connect_wmi_namespace(namespace: &str) -> Result<IWbemServices, windows::core
 }
 
 fn query_wmi_objects(services: &IWbemServices, wql: &str) -> Result<Vec<IWbemClassObject>, windows::core::Error> {
+    // SAFETY: `services` is an authenticated `IWbemServices` proxy and temporary `BSTR` arguments remain valid for `ExecQuery`.
     let enumerator = unsafe {
         services.ExecQuery(
             &BSTR::from("WQL"),
@@ -164,6 +173,7 @@ fn query_wmi_objects(services: &IWbemServices, wql: &str) -> Result<Vec<IWbemCla
     loop {
         let mut objs: [Option<IWbemClassObject>; 1] = [None];
         let mut returned: u32 = 0;
+        // SAFETY: `enumerator` is a valid `IEnumWbemClassObject`, `objs` is a 1-element out-slice, and `returned` is a valid out-pointer.
         let hr = unsafe { enumerator.Next(WBEM_INFINITE, &mut objs, &mut returned) };
         if hr.is_err() {
             return Err(windows::core::Error::from(hr));
@@ -185,10 +195,12 @@ fn wmi_get_variant(obj: &IWbemClassObject, prop: &str) -> Option<VariantGuard> {
     let mut wide: Vec<u16> = prop.encode_utf16().collect();
     wide.push(0);
     let mut var = VariantGuard::new();
+    // SAFETY: `wide` is NUL-terminated UTF-16 alive for the call and `var.0` is an initialized `VARIANT` out-parameter.
     let res = unsafe { obj.Get(PCWSTR(wide.as_ptr()), 0, &mut var.0, None, None) };
     if res.is_err() {
         return None;
     }
+    // SAFETY: `obj.Get` succeeded, so reading the `vt` discriminant of the initialized `VARIANT` union is valid.
     let vt = unsafe { var.0.Anonymous.Anonymous.vt };
     if vt == VT_EMPTY || vt == VT_NULL {
         return None;
@@ -198,6 +210,7 @@ fn wmi_get_variant(obj: &IWbemClassObject, prop: &str) -> Option<VariantGuard> {
 
 fn wmi_get_bool(obj: &IWbemClassObject, prop: &str) -> Option<bool> {
     let var = wmi_get_variant(obj, prop)?;
+    // SAFETY: `var.0` is a valid `VARIANT` returned by `wmi_get_variant`, and each union field is accessed only after matching `vt`.
     unsafe {
         let vt = var.0.Anonymous.Anonymous.vt;
         if vt == VT_BOOL {
@@ -214,6 +227,7 @@ fn wmi_get_bool(obj: &IWbemClassObject, prop: &str) -> Option<bool> {
 
 fn wmi_get_u32(obj: &IWbemClassObject, prop: &str) -> Option<u32> {
     let var = wmi_get_variant(obj, prop)?;
+    // SAFETY: `var.0` is a valid `VARIANT` returned by `wmi_get_variant`, and each union field is read only when `vt` matches its type.
     unsafe {
         let vt = var.0.Anonymous.Anonymous.vt;
         let u = &var.0.Anonymous.Anonymous.Anonymous;
@@ -248,6 +262,7 @@ fn wmi_get_u32(obj: &IWbemClassObject, prop: &str) -> Option<u32> {
 
 fn wmi_get_string(obj: &IWbemClassObject, prop: &str) -> Option<String> {
     let var = wmi_get_variant(obj, prop)?;
+    // SAFETY: `var.0` is a valid `VARIANT` returned by `wmi_get_variant`, and union fields `bstrVal`/`boolVal` are accessed only on matching `vt`.
     unsafe {
         let vt = var.0.Anonymous.Anonymous.vt;
         if vt == VT_BSTR {
@@ -277,6 +292,7 @@ fn wmi_get_string_array(obj: &IWbemClassObject, prop: &str) -> Vec<String> {
     let Some(var) = wmi_get_variant(obj, prop) else {
         return Vec::new();
     };
+    // SAFETY: `var.0` is a valid `VARIANT`; `parray` is verified non-null, 1-D, `VT_ARRAY | VT_BSTR` with matching element size, and locked via `SafeArrayAccessData` for `count` elements.
     unsafe {
         let vt = var.0.Anonymous.Anonymous.vt;
         if (vt.0 & VT_ARRAY.0) == 0 || (vt.0 & VT_TYPEMASK.0) != VT_BSTR.0 {
@@ -326,6 +342,7 @@ fn wmi_get_u8_array(obj: &IWbemClassObject, prop: &str) -> Vec<u8> {
     let Some(var) = wmi_get_variant(obj, prop) else {
         return Vec::new();
     };
+    // SAFETY: `var.0` is a valid `VARIANT`; `parray` is verified non-null, 1-D, `VT_ARRAY | VT_UI1` with 1-byte elements, and locked via `SafeArrayAccessData` for `count` bytes.
     unsafe {
         let vt = var.0.Anonymous.Anonymous.vt;
         if (vt.0 & VT_ARRAY.0) == 0 || (vt.0 & VT_TYPEMASK.0) != VT_UI1.0 {
@@ -363,6 +380,7 @@ fn wmi_get_u8_array(obj: &IWbemClassObject, prop: &str) -> Vec<u8> {
 /// Collects live Windows Update history via read-only WUA COM (`IUpdateSession` -> `IUpdateSearcher::QueryHistory`).
 pub fn collect_live_wua_history() -> Result<Vec<UpdateHistoryRecord>, ForensicError> {
     let _com = ComGuard::init_multithreaded()?;
+    // SAFETY: COM is initialized via `_com`; `CoCreateInstance` creates an in-proc `UpdateSession` COM object.
     let session: IUpdateSession = unsafe {
         CoCreateInstance(&UpdateSession, None, CLSCTX_INPROC_SERVER).map_err(|e| {
             let hr = e.code().0;
@@ -374,12 +392,14 @@ pub fn collect_live_wua_history() -> Result<Vec<UpdateHistoryRecord>, ForensicEr
         })
     }?;
 
+    // SAFETY: `session` is a valid `IUpdateSession` COM interface pointer.
     let searcher = unsafe {
         session
             .CreateUpdateSearcher()
             .map_err(|e| ForensicError::parse("WUA COM", format!("CreateUpdateSearcher failed: {e}")))?
     };
 
+    // SAFETY: `searcher` is a valid `IUpdateSearcher` COM interface pointer.
     let total = unsafe {
         searcher
             .GetTotalHistoryCount()
@@ -396,11 +416,13 @@ pub fn collect_live_wua_history() -> Result<Vec<UpdateHistoryRecord>, ForensicEr
 
     while start < total {
         let count = (total - start).min(PAGE_SIZE);
+        // SAFETY: `searcher` is a valid `IUpdateSearcher` interface and `start`/`count` are non-negative bounds within `total`.
         let collection = unsafe {
             searcher
                 .QueryHistory(start, count)
                 .map_err(|e| ForensicError::parse("WUA COM", format!("QueryHistory({start}, {count}) failed: {e}")))?
         };
+        // SAFETY: `collection` is a valid `IUpdateHistoryEntryCollection` COM interface pointer.
         let actual_count = unsafe {
             collection
                 .Count()
@@ -408,35 +430,50 @@ pub fn collect_live_wua_history() -> Result<Vec<UpdateHistoryRecord>, ForensicEr
         };
 
         for idx in 0..actual_count {
+            // SAFETY: `collection` is a valid COM collection and `0 <= idx < actual_count`.
             let Ok(entry) = (unsafe { collection.get_Item(idx) }) else {
                 continue;
             };
+            // SAFETY: `entry` is a valid `IUpdateHistoryEntry` COM interface; `Title` returns an owned `BSTR`.
             let title = unsafe { entry.Title() }.map(|b| b.to_string()).unwrap_or_default();
+            // SAFETY: `entry` is a valid `IUpdateHistoryEntry` COM interface; `Description` returns an owned `BSTR`.
             let description = unsafe { entry.Description() }
                 .map(|b| b.to_string())
                 .unwrap_or_default();
+            // SAFETY: `entry` is a valid `IUpdateHistoryEntry` COM interface; `Date` returns an OLE Automation `f64`.
             let install_date = unsafe { entry.Date() }.ok().and_then(ole_automation_date_to_utc);
+            // SAFETY: `entry` is a valid `IUpdateHistoryEntry` COM interface; `Operation` returns an `UpdateOperation` enum.
             let op_code = unsafe { entry.Operation() }.map(|o| o.0).unwrap_or(1);
+            // SAFETY: `entry` is a valid `IUpdateHistoryEntry` COM interface; `ResultCode` returns an `OperationResultCode` enum.
             let res_code = unsafe { entry.ResultCode() }.map(|r| r.0).unwrap_or(0);
+            // SAFETY: `entry` is a valid `IUpdateHistoryEntry` COM interface; `HResult` returns an `i32`.
             let hresult = unsafe { entry.HResult() }.ok();
+            // SAFETY: `entry` is a valid `IUpdateHistoryEntry` COM interface; `UnmappedResultCode` returns an `i32`.
             let unmapped_result_code = unsafe { entry.UnmappedResultCode() }.ok();
+            // SAFETY: `entry` is a valid `IUpdateHistoryEntry` COM interface; `ClientApplicationID` returns an owned `BSTR`.
             let client_app_id = unsafe { entry.ClientApplicationID() }
                 .ok()
                 .map(|b| b.to_string())
                 .filter(|s| !s.trim().is_empty());
+            // SAFETY: `entry` is a valid `IUpdateHistoryEntry` COM interface; `ServiceID` returns an owned `BSTR`.
             let service_id = unsafe { entry.ServiceID() }
                 .ok()
                 .and_then(|b| normalize_guid_str(&b.to_string()));
+            // SAFETY: `entry` is a valid `IUpdateHistoryEntry` COM interface; `SupportUrl` returns an owned `BSTR`.
             let support_url = unsafe { entry.SupportUrl() }
                 .ok()
                 .map(|b| b.to_string())
                 .filter(|s| !s.trim().is_empty());
 
-            let (update_id, revision_number) = match unsafe { entry.UpdateIdentity() } {
+            // SAFETY: `entry` is a valid `IUpdateHistoryEntry` COM interface; `UpdateIdentity` returns an owned `IUpdateIdentity`.
+            let ident_res = unsafe { entry.UpdateIdentity() };
+            let (update_id, revision_number) = match ident_res {
                 Ok(ident) => {
+                    // SAFETY: `ident` is a valid `IUpdateIdentity` COM interface; `UpdateID` returns an owned `BSTR`.
                     let uid = unsafe { ident.UpdateID() }
                         .ok()
                         .and_then(|b| normalize_guid_str(&b.to_string()));
+                    // SAFETY: `ident` is a valid `IUpdateIdentity` COM interface; `RevisionNumber` returns an `i32`.
                     let rev = unsafe { ident.RevisionNumber() }.ok();
                     (uid, rev)
                 }
@@ -751,7 +788,10 @@ fn query_wsc_product_list(warnings: &mut Vec<DiagnosticWarning>) -> Vec<Security
         (WSC_SECURITY_PROVIDER_FIREWALL, "FW"),
         (WSC_SECURITY_PROVIDER_ANTISPYWARE, "AS"),
     ] {
-        let list: IWSCProductList = match unsafe { CoCreateInstance(&WSCProductList, None, CLSCTX_INPROC_SERVER) } {
+        // SAFETY: COM is initialized on the calling thread; `CoCreateInstance` instantiates an in-proc `WSCProductList` object.
+        let list_res: windows::core::Result<IWSCProductList> =
+            unsafe { CoCreateInstance(&WSCProductList, None, CLSCTX_INPROC_SERVER) };
+        let list = match list_res {
             Ok(l) => l,
             Err(err) => {
                 warnings.push(classify_security_center_hresult(err.code().0, "WSCProductList"));
@@ -759,6 +799,7 @@ fn query_wsc_product_list(warnings: &mut Vec<DiagnosticWarning>) -> Vec<Security
             }
         };
 
+        // SAFETY: `list` is a freshly instantiated `IWSCProductList` COM object initialized once with a valid `WSC_SECURITY_PROVIDER` flag.
         if let Err(err) = unsafe { list.Initialize(WSC_SECURITY_PROVIDER(provider.0)) } {
             warnings.push(classify_security_center_hresult(
                 err.code().0,
@@ -767,21 +808,25 @@ fn query_wsc_product_list(warnings: &mut Vec<DiagnosticWarning>) -> Vec<Security
             continue;
         }
 
-        let count = match unsafe { list.Count() } {
-            Ok(c) => c,
-            Err(_) => continue,
+        // SAFETY: `list` was successfully initialized via `IWSCProductList::Initialize`.
+        let count_res = unsafe { list.Count() };
+        let Ok(count) = count_res else {
+            continue;
         };
 
         for idx in 0..count.max(0) as u32 {
+            // SAFETY: `list` is initialized and `idx < count`.
             let Ok(prod) = (unsafe { list.get_Item(idx) }) else {
                 continue;
             };
+            // SAFETY: `prod` is a valid `IWscProduct` COM interface; `ProductName` returns an owned `BSTR`.
             let display_name = unsafe { prod.ProductName() }
                 .ok()
                 .map(|b| b.to_string())
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| format!("WSC {ptype} Product"));
 
+            // SAFETY: `prod` is a valid `IWscProduct` COM interface; `ProductState` returns a `WSC_SECURITY_PRODUCT_STATE`.
             let state = unsafe { prod.ProductState() }.ok();
             let (protection_state, enabled) = match state {
                 Some(s) if s == WSC_SECURITY_PRODUCT_STATE_ON => ("On".to_string(), Some(true)),
@@ -792,6 +837,7 @@ fn query_wsc_product_list(warnings: &mut Vec<DiagnosticWarning>) -> Vec<Security
                 None => ("Unknown".to_string(), None),
             };
 
+            // SAFETY: `prod` is a valid `IWscProduct` COM interface; `SignatureStatus` returns a `WSC_SECURITY_SIGNATURE_STATUS`.
             let sig = unsafe { prod.SignatureStatus() }.ok();
             let (signature_status, up_to_date) = match sig {
                 Some(s) if s == WSC_SECURITY_PRODUCT_UP_TO_DATE => ("UpToDate".to_string(), Some(true)),
@@ -799,16 +845,20 @@ fn query_wsc_product_list(warnings: &mut Vec<DiagnosticWarning>) -> Vec<Security
                 None => ("Unknown".to_string(), None),
             };
 
+            // SAFETY: `prod` is a valid `IWscProduct` COM interface; `RemediationPath` returns an owned `BSTR`.
             let signed_executable = unsafe { prod.RemediationPath() }
                 .ok()
                 .map(|b| b.to_string())
                 .filter(|s| !s.trim().is_empty() && !s.eq_ignore_ascii_case("NULL"));
+            // SAFETY: `prod` is a valid `IWscProduct` COM interface; `ProductGuid` returns an owned `BSTR`.
             let instance_guid = unsafe { prod.ProductGuid() }
                 .ok()
                 .and_then(|b| normalize_guid_str(&b.to_string()));
+            // SAFETY: `prod` is a valid `IWscProduct` COM interface; `ProductStateTimestamp` returns an owned `BSTR`.
             let timestamp = unsafe { prod.ProductStateTimestamp() }
                 .ok()
                 .and_then(|b| parse_flexible_timestamp(&b.to_string()));
+            // SAFETY: `prod` is a valid `IWscProduct` COM interface; `ProductIsDefault` returns a `VARIANT_BOOL`.
             let is_default = unsafe { prod.ProductIsDefault() }.ok().map(|b| b.as_bool());
 
             records.push(SecurityCenterRecord {

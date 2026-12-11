@@ -52,6 +52,7 @@ struct ComGuard {
 
 impl ComGuard {
     fn init_multithreaded() -> Result<Self, ForensicError> {
+        // SAFETY: `CoInitializeEx` initializes COM on the calling thread with `COINIT_MULTITHREADED` and no reserved pointer.
         let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         if hr == S_OK || hr == S_FALSE {
             Ok(Self { should_uninit: true })
@@ -69,6 +70,7 @@ impl ComGuard {
 impl Drop for ComGuard {
     fn drop(&mut self) {
         if self.should_uninit {
+            // SAFETY: Paired 1:1 with a successful `S_OK`/`S_FALSE` `CoInitializeEx` on the current thread.
             unsafe { CoUninitialize() };
         }
     }
@@ -84,6 +86,7 @@ impl VariantGuard {
 
 impl Drop for VariantGuard {
     fn drop(&mut self) {
+        // SAFETY: `self.0` is a valid initialized `VARIANT` owned by `VariantGuard` and cleared once on drop.
         unsafe {
             let _ = VariantClear(&mut self.0);
         }
@@ -94,10 +97,12 @@ fn wmi_get_string(obj: &IWbemClassObject, prop: &str) -> Option<String> {
     let mut wide: Vec<u16> = prop.encode_utf16().collect();
     wide.push(0);
     let mut var = VariantGuard::new();
+    // SAFETY: `wide` is NUL-terminated UTF-16 alive for the call and `var.0` is an initialized `VARIANT` out-parameter.
     let res = unsafe { obj.Get(PCWSTR(wide.as_ptr()), 0, &mut var.0, None, None) };
     if res.is_err() {
         return None;
     }
+    // SAFETY: `obj.Get` succeeded, so `var.0` holds a valid `VARIANT` whose union field matches its `vt` discriminant.
     unsafe {
         if var.0.Anonymous.Anonymous.vt == VT_BSTR {
             let bstr = &*var.0.Anonymous.Anonymous.Anonymous.bstrVal;
@@ -129,6 +134,7 @@ fn map_wmi_hresult(hr: i32, context: &str) -> ForensicError {
 /// Enumerates live Volume Shadow Copies via read-only WMI `SELECT ... FROM Win32_ShadowCopy`.
 pub fn enumerate_live_shadow_copies() -> Result<Vec<ShadowCopyRecord>, ForensicError> {
     let _com = ComGuard::init_multithreaded()?;
+    // SAFETY: COM is initialized on this thread via `_com`; `CoInitializeSecurity` sets process-default COM security parameters with no raw pointers.
     let sec_hr = unsafe {
         CoInitializeSecurity(
             None,
@@ -148,11 +154,13 @@ pub fn enumerate_live_shadow_copies() -> Result<Vec<ShadowCopyRecord>, ForensicE
         return Err(map_wmi_hresult(err.code().0, "WMI CoInitializeSecurity"));
     }
 
+    // SAFETY: COM is initialized; `CoCreateInstance` instantiates the in-proc `WbemLocator` COM object.
     let locator: IWbemLocator = unsafe {
         CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER)
             .map_err(|e| map_wmi_hresult(e.code().0, "WbemLocator"))?
     };
 
+    // SAFETY: `locator` is a valid `IWbemLocator` COM interface and all `BSTR` arguments are valid for the call.
     let services = unsafe {
         locator
             .ConnectServer(
@@ -167,6 +175,7 @@ pub fn enumerate_live_shadow_copies() -> Result<Vec<ShadowCopyRecord>, ForensicE
             .map_err(|e| map_wmi_hresult(e.code().0, "WMI ConnectServer"))?
     };
 
+    // SAFETY: `services` is a valid `IWbemServices` proxy and `CoSetProxyBlanket` configures RPC impersonation on it.
     unsafe {
         CoSetProxyBlanket(
             &services,
@@ -184,6 +193,7 @@ pub fn enumerate_live_shadow_copies() -> Result<Vec<ShadowCopyRecord>, ForensicE
     let query = BSTR::from(
         "SELECT ID, DeviceObject, VolumeName, InstallDate, OriginatingMachine, ServiceMachine, ProviderID, SetID, ClientAccessible FROM Win32_ShadowCopy",
     );
+    // SAFETY: `services` is an authenticated `IWbemServices` proxy and `query` is a valid `BSTR` WQL query.
     let enumerator = unsafe {
         services
             .ExecQuery(
@@ -199,6 +209,7 @@ pub fn enumerate_live_shadow_copies() -> Result<Vec<ShadowCopyRecord>, ForensicE
     loop {
         let mut objs: [Option<IWbemClassObject>; 1] = [None];
         let mut returned: u32 = 0;
+        // SAFETY: `enumerator` is a valid `IEnumWbemClassObject`, `objs` is a 1-element out-slice, and `returned` is a valid out-pointer.
         let hr = unsafe { enumerator.Next(WBEM_INFINITE, &mut objs, &mut returned) };
         if hr.is_err() {
             return Err(map_wmi_hresult(hr.0, "Win32_ShadowCopy Next"));
@@ -249,6 +260,7 @@ struct DevInfoGuard(HDEVINFO);
 impl Drop for DevInfoGuard {
     fn drop(&mut self) {
         if !self.0.is_invalid() {
+            // SAFETY: `self.0` is a valid device information set returned by `SetupDiGetClassDevsW` and destroyed once on drop.
             unsafe {
                 let _ = SetupDiDestroyDeviceInfoList(self.0);
             }
@@ -260,6 +272,7 @@ fn get_devprop_string(hdev: HDEVINFO, dev: &SP_DEVINFO_DATA, key: &DEVPROPKEY) -
     let mut prop_type = DEVPROPTYPE::default();
     let mut buf = vec![0u8; 512];
     let mut req_size = 0u32;
+    // SAFETY: `hdev` is a valid `HDEVINFO`, `dev` and `key` are initialized structs, and `buf` provides 512 writable bytes.
     let res =
         unsafe { SetupDiGetDevicePropertyW(hdev, dev, key, &mut prop_type, Some(&mut buf), Some(&mut req_size), 0) };
     if res.is_err() || prop_type != DEVPROP_TYPE_STRING {
@@ -281,6 +294,7 @@ fn get_devprop_filetime(hdev: HDEVINFO, dev: &SP_DEVINFO_DATA, key: &DEVPROPKEY)
     let mut prop_type = DEVPROPTYPE::default();
     let mut buf = [0u8; 8];
     let mut req_size = 0u32;
+    // SAFETY: `hdev` is a valid `HDEVINFO`, `dev` and `key` are initialized structs, and `buf` provides 8 writable bytes for a `FILETIME`.
     let res =
         unsafe { SetupDiGetDevicePropertyW(hdev, dev, key, &mut prop_type, Some(&mut buf), Some(&mut req_size), 0) };
     if res.is_err() || prop_type != DEVPROP_TYPE_FILETIME || req_size < 8 {
@@ -308,6 +322,7 @@ pub struct LiveUsbPropSnapshot {
 
 /// Enumerates currently present PnP USB devices via `SetupDi*` + `CM_Get_DevNode_Status`.
 pub fn enumerate_live_usb_snapshot() -> Result<BTreeMap<String, LiveUsbPropSnapshot>, ForensicError> {
+    // SAFETY: `SetupDiGetClassDevsW` is called with `None` filter pointers and valid `DIGCF_*` flags, returning an owned `HDEVINFO`.
     let hdev = unsafe { SetupDiGetClassDevsW(None, None, None, DIGCF_ALLCLASSES | DIGCF_PRESENT) }
         .map_err(|e| ForensicError::parse("SetupAPI", format!("SetupDiGetClassDevsW failed: {e}")))?;
     let guard = DevInfoGuard(hdev);
@@ -319,12 +334,14 @@ pub fn enumerate_live_usb_snapshot() -> Result<BTreeMap<String, LiveUsbPropSnaps
             cbSize: size_of::<SP_DEVINFO_DATA>() as u32,
             ..Default::default()
         };
+        // SAFETY: `guard.0` is a valid `HDEVINFO` and `dev` has `cbSize` initialized to `size_of::<SP_DEVINFO_DATA>()`.
         if unsafe { SetupDiEnumDeviceInfo(guard.0, idx, &mut dev) }.is_err() {
             break;
         }
         idx += 1;
 
         let mut id_buf = [0u16; 512];
+        // SAFETY: `guard.0` and `dev` are valid from `SetupDiEnumDeviceInfo`, and `id_buf` is a 512-`u16` writable stack buffer.
         if unsafe { SetupDiGetDeviceInstanceIdW(guard.0, &dev, Some(&mut id_buf), None) }.is_err() {
             continue;
         }
@@ -340,6 +357,7 @@ pub fn enumerate_live_usb_snapshot() -> Result<BTreeMap<String, LiveUsbPropSnaps
 
         let mut status = CM_DEVNODE_STATUS_FLAGS::default();
         let mut problem = CM_PROB::default();
+        // SAFETY: `status` and `problem` are valid stack out-pointers and `dev.DevInst` was populated by `SetupDiEnumDeviceInfo`.
         let cr = unsafe { CM_Get_DevNode_Status(&mut status, &mut problem, dev.DevInst, 0) };
         let safe_to_unplug = cr == CR_SUCCESS && (status.0 & DN_REMOVABLE.0) != 0;
 
@@ -431,6 +449,13 @@ struct PnpNotifyState {
     cvar: Condvar,
 }
 
+/// Configuration Manager PnP notification callback registered via `CM_Register_Notification`.
+///
+/// # Safety
+/// Must only be invoked by Windows CfgMgr32 with a `context` pointer derived from `Arc::as_ptr(&state)`
+/// while `CmNotifyGuard` keeps the registration active before `state` is dropped, and `eventdata`
+/// pointing to `eventdatasize` readable bytes.
+// SAFETY: Callback ABI and pointer validity while registered are guaranteed by `CM_Register_Notification` and `CmNotifyGuard`.
 unsafe extern "system" fn pnp_notify_callback(
     _hnotify: HCMNOTIFICATION,
     context: *const c_void,
@@ -444,9 +469,11 @@ unsafe extern "system" fn pnp_notify_callback(
     {
         return 0;
     }
+    // SAFETY: `eventdata` is non-null and `eventdatasize >= size_of::<CM_NOTIFY_EVENT_DATA>()`.
     if unsafe { (*eventdata).FilterType } != CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE {
         return 0;
     }
+    // SAFETY: `context` was created via `Arc::as_ptr(&state)` in `watch_pnp_events` and `CmNotifyGuard` blocks in `CM_Unregister_Notification` before `state` drops.
     let state = unsafe { &*(context as *const PnpNotifyState) };
     let event_type = if action == CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL {
         "Plug"
@@ -456,18 +483,22 @@ unsafe extern "system" fn pnp_notify_callback(
         return 0;
     };
 
-    let sym_ptr = unsafe { (*eventdata).u.DeviceInterface.SymbolicLink.as_ptr() };
+    // SAFETY: `FilterType == CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE`, so `u.DeviceInterface.SymbolicLink` is the active trailing array inside `eventdata`.
+    let sym_ptr = unsafe { std::ptr::addr_of!((*eventdata).u.DeviceInterface.SymbolicLink).cast::<u16>() };
     let sym_offset = (sym_ptr as usize).saturating_sub(eventdata as usize);
     let max_units = (eventdatasize as usize).saturating_sub(sym_offset) / 2;
     let mut len = 0usize;
     while len < max_units {
+        // SAFETY: `len < max_units`, so `sym_ptr.add(len)` lies within the `eventdatasize`-byte buffer supplied by CfgMgr32.
         if unsafe { *sym_ptr.add(len) } == 0 {
             break;
         }
         len += 1;
     }
     let sym = if len > 0 {
-        String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(sym_ptr, len) })
+        // SAFETY: `sym_ptr` is aligned and points to `len` initialized `u16` code units verified within `eventdatasize`.
+        let sym_slice = unsafe { std::slice::from_raw_parts(sym_ptr, len) };
+        String::from_utf16_lossy(sym_slice)
     } else {
         "USB PnP Interface".to_string()
     };
@@ -497,6 +528,7 @@ struct CmNotifyGuard(HCMNOTIFICATION);
 impl Drop for CmNotifyGuard {
     fn drop(&mut self) {
         if !self.0.is_invalid() {
+            // SAFETY: `self.0` was registered by `CM_Register_Notification` and is unregistered once on drop, waiting for in-flight callbacks to finish.
             unsafe {
                 let _ = CM_Unregister_Notification(self.0);
             }
@@ -519,6 +551,7 @@ pub fn watch_pnp_events(duration: Duration) -> Result<Vec<SetupApiUsbEvent>, For
     };
     let mut handle = HCMNOTIFICATION::default();
     let ctx_ptr = Arc::as_ptr(&state) as *const c_void;
+    // SAFETY: `filter` has `cbSize` set, `ctx_ptr` points to `state` which outlives `_guard` (dropped in reverse declaration order), and `handle` is a valid out-pointer.
     let cr = unsafe { CM_Register_Notification(&filter, Some(ctx_ptr), Some(pnp_notify_callback), &mut handle) };
     if cr != CR_SUCCESS {
         return Err(ForensicError::parse(
@@ -558,6 +591,7 @@ pub fn query_dos_volume_map() -> HashMap<String, String> {
         let mut wide: Vec<u16> = drive.encode_utf16().collect();
         wide.push(0);
         let mut target = [0u16; 512];
+        // SAFETY: `wide` is NUL-terminated UTF-16 alive for the call and `target` is a 512-`u16` writable stack buffer.
         let count = unsafe { QueryDosDeviceW(PCWSTR(wide.as_ptr()), Some(&mut target)) };
         if count > 0 {
             let len = (count as usize).min(target.len());
@@ -604,7 +638,9 @@ pub fn live_amcache_path() -> PathBuf {
 pub fn files_share_same_id(a: &File, b: &File) -> bool {
     let mut info_a = BY_HANDLE_FILE_INFORMATION::default();
     let mut info_b = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: `a` holds an open OS file handle valid for `&a`'s borrow and `info_a` is an initialized stack out-struct.
     let ok_a = unsafe { GetFileInformationByHandle(HANDLE(a.as_raw_handle()), &mut info_a) }.is_ok();
+    // SAFETY: `b` holds an open OS file handle valid for `&b`'s borrow and `info_b` is an initialized stack out-struct.
     let ok_b = unsafe { GetFileInformationByHandle(HANDLE(b.as_raw_handle()), &mut info_b) }.is_ok();
     ok_a && ok_b
         && info_a.dwVolumeSerialNumber == info_b.dwVolumeSerialNumber

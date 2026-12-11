@@ -871,6 +871,7 @@ mod imp {
         #[allow(unsafe_code)]
         fn drop(&mut self) {
             if !self.0.is_invalid() {
+                // SAFETY: `self.0` is an owned non-invalid Win32 `HANDLE` closed at most once on drop.
                 unsafe {
                     let _ = CloseHandle(self.0);
                 }
@@ -882,6 +883,7 @@ mod imp {
     #[allow(unsafe_code)]
     pub fn is_process_elevated() -> bool {
         let mut token = HANDLE::default();
+        // SAFETY: `GetCurrentProcess()` returns a valid pseudo-handle and `token` is a valid stack out-pointer.
         let opened = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) };
         if opened.is_err() {
             return false;
@@ -889,6 +891,7 @@ mod imp {
         let _guard = SafeHandle(token);
         let mut elev = TOKEN_ELEVATION::default();
         let mut ret_len: u32 = 0;
+        // SAFETY: `token` is an open `TOKEN_QUERY` handle and `elev` is an initialized `TOKEN_ELEVATION` buffer of exact `size_of::<TOKEN_ELEVATION>()` bytes.
         let ok = unsafe {
             GetTokenInformation(
                 token,
@@ -910,21 +913,25 @@ mod imp {
             "Idle".to_owned()
         } else if pid == 4 {
             "System".to_owned()
-        } else if let Ok(proc_handle) = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
-            let _guard = SafeHandle(proc_handle);
-            let mut buf = vec![0u16; 512];
-            let mut size = buf.len() as u32;
-            let ok = unsafe {
-                QueryFullProcessImageNameW(proc_handle, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut size)
-            };
-            if ok.is_ok() && size > 0 {
-                let full = String::from_utf16_lossy(&buf[..size as usize]);
-                full.rsplit('\\').next().unwrap_or(&full).to_owned()
+        } else {
+            // SAFETY: `OpenProcess` requests a read-only `PROCESS_QUERY_LIMITED_INFORMATION` handle for `pid` without handle inheritance.
+            if let Ok(proc_handle) = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
+                let _guard = SafeHandle(proc_handle);
+                let mut buf = vec![0u16; 512];
+                let mut size = buf.len() as u32;
+                // SAFETY: `proc_handle` is a valid process handle and `buf` has `size` writable `u16` elements.
+                let ok = unsafe {
+                    QueryFullProcessImageNameW(proc_handle, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut size)
+                };
+                if ok.is_ok() && size > 0 {
+                    let full = String::from_utf16_lossy(&buf[..size as usize]);
+                    full.rsplit('\\').next().unwrap_or(&full).to_owned()
+                } else {
+                    format!("PID:{pid}")
+                }
             } else {
                 format!("PID:{pid}")
             }
-        } else {
-            format!("PID:{pid}")
         };
         cache.insert(pid, resolved.clone());
         resolved
@@ -935,6 +942,11 @@ mod imp {
         buf.fill(0);
         let total_bytes = std::mem::size_of_val(buf);
         let props_size = size_of::<EVENT_TRACE_PROPERTIES>();
+        assert!(
+            total_bytes >= props_size + std::mem::size_of_val(session_name_wide),
+            "EVENT_TRACE_PROPERTIES buffer too small for logger name"
+        );
+        // SAFETY: `buf` is 8-byte aligned (`&mut [u64]`), zero-initialized, and verified large enough to hold `EVENT_TRACE_PROPERTIES` followed by `session_name_wide` without overlap.
         unsafe {
             let props = &mut *buf.as_mut_ptr().cast::<EVENT_TRACE_PROPERTIES>();
             props.Wnode.BufferSize = total_bytes as u32;
@@ -966,6 +978,7 @@ mod imp {
         fn stop_session(&mut self) {
             if !self.stopped.swap(true, Ordering::AcqRel) && self.session_handle.Value != 0 {
                 let props_ptr = self.props_buf.as_mut_ptr().cast::<EVENT_TRACE_PROPERTIES>();
+                // SAFETY: `self.session_handle` is an active ETW session handle, `self.session_name` is NUL-terminated UTF-16, and `props_ptr` points to an initialized `EVENT_TRACE_PROPERTIES` buffer.
                 unsafe {
                     let _ = ControlTraceW(
                         self.session_handle,
@@ -976,6 +989,7 @@ mod imp {
                 }
             }
             if self.trace_handle.Value != INVALID_PROCESSTRACE_HANDLE_VAL {
+                // SAFETY: `self.trace_handle` was returned by `OpenTraceW` and is closed at most once before resetting to `INVALID_PROCESSTRACE_HANDLE_VAL`.
                 unsafe {
                     let _ = CloseTrace(self.trace_handle);
                 }
@@ -1001,15 +1015,23 @@ mod imp {
         stop_props_buf: Vec<u64>,
     }
 
+    /// ETW `EventRecordCallback` invoked synchronously on the `ProcessTrace` thread.
+    ///
+    /// # Safety
+    /// Must only be invoked by Windows ETW `ProcessTrace` with a valid `EVENT_RECORD` pointer
+    /// whose `UserContext` points to the live `CallbackContext` owned by `watch_live_registry`.
     #[allow(unsafe_code)]
+    // SAFETY: Callback signature and `EVENT_RECORD`/`CallbackContext` invariants are guaranteed by `OpenTraceW` + synchronous `ProcessTrace`.
     unsafe extern "system" fn on_event_record(event_record: *mut EVENT_RECORD) {
         if event_record.is_null() {
             return;
         }
+        // SAFETY: `event_record` was checked for null and is provided by ETW `ProcessTrace` for the duration of this callback.
         let rec = unsafe { &*event_record };
         if rec.UserContext.is_null() {
             return;
         }
+        // SAFETY: `rec.UserContext` was set to `&raw mut cb_ctx` before `OpenTraceW`, `ProcessTrace` runs synchronously on one thread, and `cb_ctx` outlives `ProcessTrace`.
         let ctx = unsafe { &mut *rec.UserContext.cast::<CallbackContext>() };
         if ctx.stop_flag.load(Ordering::Acquire) {
             return;
@@ -1060,6 +1082,7 @@ mod imp {
         let user_data = if rec.UserData.is_null() || rec.UserDataLength == 0 {
             &[][..]
         } else {
+            // SAFETY: `rec.UserData` is non-null and ETW guarantees `rec.UserDataLength` readable bytes during the callback.
             unsafe { std::slice::from_raw_parts(rec.UserData.cast::<u8>(), usize::from(rec.UserDataLength)) }
         };
 
@@ -1095,6 +1118,7 @@ mod imp {
             }
             if guard.len() >= ctx.options.max_events && !ctx.stop_flag.swap(true, Ordering::AcqRel) {
                 let props_ptr = ctx.stop_props_buf.as_mut_ptr().cast::<EVENT_TRACE_PROPERTIES>();
+                // SAFETY: `ctx.session_handle` is an active ETW session, `ctx.session_name` is NUL-terminated UTF-16, and `props_ptr` points to an initialized `EVENT_TRACE_PROPERTIES` buffer.
                 unsafe {
                     let _ = ControlTraceW(
                         ctx.session_handle,
@@ -1119,6 +1143,7 @@ mod imp {
         init_trace_properties(&mut props_buf, &session_name);
 
         let mut session_handle = CONTROLTRACE_HANDLE::default();
+        // SAFETY: `session_handle` is a valid out-pointer, `session_name` is NUL-terminated UTF-16, and `props_buf` is an initialized `EVENT_TRACE_PROPERTIES` buffer.
         let mut err = unsafe {
             StartTraceW(
                 &mut session_handle,
@@ -1130,6 +1155,7 @@ mod imp {
         if err == ERROR_ALREADY_EXISTS {
             let mut stop_buf = vec![0u64; u64_len];
             init_trace_properties(&mut stop_buf, &session_name);
+            // SAFETY: `session_name` is NUL-terminated UTF-16 and `stop_buf` is an initialized `EVENT_TRACE_PROPERTIES` buffer to stop a stale session by name.
             unsafe {
                 let _ = ControlTraceW(
                     CONTROLTRACE_HANDLE::default(),
@@ -1139,6 +1165,7 @@ mod imp {
                 );
             }
             init_trace_properties(&mut props_buf, &session_name);
+            // SAFETY: `session_handle` is a valid out-pointer, `session_name` is NUL-terminated UTF-16, and `props_buf` was re-initialized for `StartTraceW`.
             err = unsafe {
                 StartTraceW(
                     &mut session_handle,
@@ -1187,6 +1214,7 @@ mod imp {
             0x0000_0000_0000_FFFF
         };
 
+        // SAFETY: `guard.session_handle` is an active ETW session handle and `provider_guid`/`enable_params` are valid initialized stack structs.
         let enable_err = unsafe {
             EnableTraceEx2(
                 guard.session_handle,
@@ -1238,8 +1266,10 @@ mod imp {
         logfile.Anonymous2.EventRecordCallback = Some(on_event_record);
         logfile.Context = (&raw mut cb_ctx).cast::<c_void>();
 
+        // SAFETY: `logfile` references NUL-terminated `logger_name_mut` and stack `cb_ctx`, both of which outlive the trace handle through `guard.stop_session()`.
         let trace_handle = unsafe { OpenTraceW(&mut logfile) };
         if trace_handle.Value == INVALID_PROCESSTRACE_HANDLE_VAL {
+            // SAFETY: `GetLastError` reads the calling thread's last Win32 error immediately after `OpenTraceW` failed.
             let last_err = unsafe { GetLastError() };
             return Err(ForensicError::io_classified(
                 "ETW OpenTraceW",
@@ -1265,6 +1295,7 @@ mod imp {
                 if !watchdog_stop.swap(true, Ordering::AcqRel) {
                     let mut wd_buf = vec![0u64; u64_len];
                     init_trace_properties(&mut wd_buf, &watchdog_name);
+                    // SAFETY: `watchdog_session` is the active ETW session, `watchdog_name` is NUL-terminated UTF-16, and `wd_buf` is a thread-local initialized `EVENT_TRACE_PROPERTIES` buffer.
                     unsafe {
                         let _ = ControlTraceW(
                             watchdog_session,
@@ -1277,6 +1308,7 @@ mod imp {
             });
 
             let handles = [trace_handle];
+            // SAFETY: `handles` holds the valid `PROCESSTRACE_HANDLE` from `OpenTraceW`, and `cb_ctx` remains exclusively borrowed by callbacks until `ProcessTrace` returns.
             unsafe { ProcessTrace(&handles, None, None) }
         });
 
