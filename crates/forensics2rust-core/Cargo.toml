@@ -21,3 +21,6 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 regex.workspace = true
 tempfile.workspace = true
+
+[lints]
+workspace = true

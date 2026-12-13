@@ -28,6 +28,9 @@ description = "100% pure-Rust 45-tool read-only Windows DFIR suite (EVTX, Regist
 keywords = ["forensics", "dfir", "evtx", "windows", "mcp"]
 categories = ["command-line-utilities", "gui", "development-tools"]
 
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
 [workspace.dependencies]
 # Internal workspace crates
 forensics2rust-core = { path = "crates/forensics2rust-core" }

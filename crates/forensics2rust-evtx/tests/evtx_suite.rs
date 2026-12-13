@@ -2052,3 +2052,14 @@ fn process_provider_isolates_eid_1_to_sysmon_or_empty_channel() {
     assert!(images.iter().any(|p| p.ends_with("hostname.exe")));
     assert!(!images.iter().any(|p| p.contains("ignored.exe")));
 }
+
+#[test]
+fn overflowing_32bit_evtx_record_size_returns_parse_error_without_panic() {
+    let mut valid = build_comprehensive_fixture();
+    // Overwrite first record's rec_size (at chunk offset 0x204) with u32::MAX (0xFFFF_FFFF)
+    let rec_size_off = 4096 + CHUNK_DATA_OFFSET + 4;
+    valid[rec_size_off..rec_size_off + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+
+    let err = EvtxArchive::from_bytes(&valid).expect_err("u32::MAX record size must fail cleanly");
+    assert!(matches!(err, ForensicError::Parse { .. }));
+}

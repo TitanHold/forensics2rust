@@ -6,11 +6,39 @@ use super::btree::{WalkOptions, walk_btree};
 use super::compress::{DecompressOutcome, decompress_ese_value, is_known_ese_compression_header};
 use super::header::EseHeader;
 
+/// Upper bound (16 MiB) on reassembled ESE LongValue payloads to guard against OOM from malicious B-trees.
+pub const MAX_LONG_VALUE_BYTES: usize = 16 * 1024 * 1024;
+
 #[derive(Debug, Clone)]
 pub struct ResolvedLongValue {
     pub bytes: Vec<u8>,
     pub is_utf16_expanded: bool,
     pub unsupported_compression: bool,
+}
+
+fn lv_overflow_err(lid: u64, context: &str, warnings: &mut Vec<DiagnosticWarning>) -> ForensicError {
+    let message = format!("LongValue ID {lid} {context} exceeds safety cap {MAX_LONG_VALUE_BYTES} bytes");
+    warnings.push(DiagnosticWarning {
+        severity: WarningSeverity::Warn,
+        tool_id: "srum.db".to_string(),
+        source: format!("ESE LV {lid}"),
+        message: message.clone(),
+    });
+    ForensicError::parse("ESE-LV", message)
+}
+
+fn checked_lv_append(
+    out: &mut Vec<u8>,
+    slice: &[u8],
+    lid: u64,
+    warnings: &mut Vec<DiagnosticWarning>,
+) -> Result<(), ForensicError> {
+    out.len()
+        .checked_add(slice.len())
+        .filter(|&n| n <= MAX_LONG_VALUE_BYTES)
+        .ok_or_else(|| lv_overflow_err(lid, "cumulative reassembled size", warnings))?;
+    out.extend_from_slice(slice);
+    Ok(())
 }
 
 #[derive(Debug, Clone)]
@@ -29,6 +57,17 @@ impl LongValueIndex {
             sizes_4: BTreeMap::new(),
             sizes_8: BTreeMap::new(),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_test_chunks_4(lid: u32, ul_size: Option<u32>, mut chunks: Vec<(u32, Vec<u8>)>) -> Self {
+        chunks.sort_by_key(|(offset, _)| *offset);
+        let mut idx = Self::empty();
+        idx.chunks_4.insert(lid, chunks);
+        if let Some(sz) = ul_size {
+            idx.sizes_4.insert(lid, sz);
+        }
+        idx
     }
 
     pub fn build(
@@ -161,7 +200,13 @@ impl LongValueIndex {
 
         let should_decompress = tagged_compressed || col_compressed;
         if !should_decompress {
-            let total_len: usize = chunks.iter().map(|(_, c)| c.len()).sum();
+            let mut total_len: usize = 0;
+            for (_, chunk) in chunks {
+                total_len = total_len
+                    .checked_add(chunk.len())
+                    .filter(|&n| n <= MAX_LONG_VALUE_BYTES)
+                    .ok_or_else(|| lv_overflow_err(lid, "uncompressed size", warnings))?;
+            }
             let mut combined = Vec::with_capacity(total_len);
             for (_, chunk) in chunks {
                 combined.extend_from_slice(chunk);
@@ -183,7 +228,13 @@ impl LongValueIndex {
                 .filter(|(_, c)| !c.is_empty())
                 .all(|(_, c)| is_known_ese_compression_header(c[0]))
         {
-            let total_len: usize = chunks.iter().map(|(_, c)| c.len()).sum();
+            let mut total_len: usize = 0;
+            for (_, chunk) in chunks {
+                total_len = total_len
+                    .checked_add(chunk.len())
+                    .filter(|&n| n <= MAX_LONG_VALUE_BYTES)
+                    .ok_or_else(|| lv_overflow_err(lid, "whole-stream compressed size", warnings))?;
+            }
             let mut combined = Vec::with_capacity(total_len);
             for (_, chunk) in chunks {
                 combined.extend_from_slice(chunk);
@@ -242,7 +293,7 @@ impl LongValueIndex {
             let attempt =
                 tagged_compressed || (!is_exact_uncompressed_span && is_known_ese_compression_header(chunk[0]));
             if !attempt {
-                out.extend_from_slice(chunk);
+                checked_lv_append(&mut out, chunk, lid, warnings)?;
                 continue;
             }
             match decompress_ese_value(chunk, warnings) {
@@ -251,13 +302,13 @@ impl LongValueIndex {
                     is_utf16_expanded,
                 }) => {
                     any_utf16_expanded |= is_utf16_expanded;
-                    out.extend_from_slice(&bytes);
+                    checked_lv_append(&mut out, &bytes, lid, warnings)?;
                 }
                 Ok(DecompressOutcome::Unsupported { .. }) => {
                     if tagged_compressed {
                         any_unsupported_or_error = true;
                     }
-                    out.extend_from_slice(chunk);
+                    checked_lv_append(&mut out, chunk, lid, warnings)?;
                 }
                 Err(err) => {
                     warnings.push(DiagnosticWarning {
@@ -267,7 +318,7 @@ impl LongValueIndex {
                         message: format!("LongValue chunk decompression failed ({err}); preserving raw binary"),
                     });
                     any_unsupported_or_error = true;
-                    out.extend_from_slice(chunk);
+                    checked_lv_append(&mut out, chunk, lid, warnings)?;
                 }
             }
         }

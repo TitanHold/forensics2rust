@@ -48,15 +48,17 @@ pub struct PrefetchFile {
 }
 
 fn read_u32_le(data: &[u8], off: usize) -> Result<u32, ForensicError> {
-    let slice = data
-        .get(off..off + 4)
+    let slice = off
+        .checked_add(4)
+        .and_then(|end| data.get(off..end))
         .ok_or_else(|| ForensicError::parse("SCCA", format!("truncated u32 at offset 0x{off:X}")))?;
     Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
 }
 
 fn read_u64_le(data: &[u8], off: usize) -> Result<u64, ForensicError> {
-    let slice = data
-        .get(off..off + 8)
+    let slice = off
+        .checked_add(8)
+        .and_then(|end| data.get(off..end))
         .ok_or_else(|| ForensicError::parse("SCCA", format!("truncated u64 at offset 0x{off:X}")))?;
     Ok(u64::from_le_bytes([
         slice[0], slice[1], slice[2], slice[3], slice[4], slice[5], slice[6], slice[7],
@@ -163,9 +165,10 @@ pub fn parse_prefetch(raw: &[u8]) -> Result<PrefetchFile, ForensicError> {
 
     // Filename strings section
     let mut loaded_files = Vec::new();
-    let fn_end = filename_strings_offset.saturating_add(filename_strings_size);
-    if filename_strings_size > 0 && fn_end <= data.len() {
-        let fn_slice = &data[filename_strings_offset..fn_end];
+    if filename_strings_size > 0
+        && let Some(fn_end) = filename_strings_offset.checked_add(filename_strings_size)
+        && let Some(fn_slice) = data.get(filename_strings_offset..fn_end)
+    {
         let mut start = 0usize;
         for (idx, chunk) in fn_slice.as_chunks::<2>().0.iter().enumerate() {
             if u16::from_le_bytes(*chunk) == 0 {
@@ -191,8 +194,16 @@ pub fn parse_prefetch(raw: &[u8]) -> Result<PrefetchFile, ForensicError> {
     let mut metrics = Vec::new();
     if metrics_count > 0 && metrics_offset < data.len() {
         for i in 0..metrics_count {
-            let entry_off = metrics_offset.saturating_add(i * metric_entry_size);
-            if entry_off + metric_entry_size > data.len() {
+            let Some(entry_off) = i
+                .checked_mul(metric_entry_size)
+                .and_then(|delta| metrics_offset.checked_add(delta))
+            else {
+                break;
+            };
+            if entry_off
+                .checked_add(metric_entry_size)
+                .is_none_or(|end| end > data.len())
+            {
                 break;
             }
             let (start_time_ms, duration_ms, avg_duration_ms, fn_off, fn_len, m_flags, mft_file_ref) = if version == 17
@@ -218,10 +229,13 @@ pub fn parse_prefetch(raw: &[u8]) -> Result<PrefetchFile, ForensicError> {
                 )
             };
 
-            let abs_fn_off = filename_strings_offset.saturating_add(fn_off);
-            let abs_fn_end = abs_fn_off.saturating_add(fn_len.saturating_mul(2));
-            let filename = if fn_len > 0 && abs_fn_end <= data.len() {
-                Some(read_utf16_le_nul(&data[abs_fn_off..abs_fn_end]))
+            let filename = if fn_len > 0
+                && let Some(abs_fn_off) = filename_strings_offset.checked_add(fn_off)
+                && let Some(fn_bytes) = fn_len.checked_mul(2)
+                && let Some(abs_fn_end) = abs_fn_off.checked_add(fn_bytes)
+                && let Some(slice) = data.get(abs_fn_off..abs_fn_end)
+            {
+                Some(read_utf16_le_nul(slice))
             } else {
                 None
             };
@@ -240,18 +254,26 @@ pub fn parse_prefetch(raw: &[u8]) -> Result<PrefetchFile, ForensicError> {
     let mut volumes = Vec::new();
     if volumes_count > 0 && volumes_info_offset < data.len() {
         for i in 0..volumes_count {
-            let vol_off = volumes_info_offset.saturating_add(i * volume_entry_size);
-            if vol_off + 20 > data.len() {
+            let Some(vol_off) = i
+                .checked_mul(volume_entry_size)
+                .and_then(|delta| volumes_info_offset.checked_add(delta))
+            else {
+                break;
+            };
+            if vol_off.checked_add(20).is_none_or(|end| end > data.len()) {
                 break;
             }
             let dev_rel_off = read_u32_le(&data, vol_off)? as usize;
             let dev_len_chars = read_u32_le(&data, vol_off + 4)? as usize;
             let creation_ft = read_u64_le(&data, vol_off + 8)?;
             let serial_number = read_u32_le(&data, vol_off + 16)?;
-            let abs_dev_off = volumes_info_offset.saturating_add(dev_rel_off);
-            let abs_dev_end = abs_dev_off.saturating_add(dev_len_chars.saturating_mul(2));
-            let device_path = if dev_len_chars > 0 && abs_dev_end <= data.len() {
-                read_utf16_le_nul(&data[abs_dev_off..abs_dev_end])
+            let device_path = if dev_len_chars > 0
+                && let Some(abs_dev_off) = volumes_info_offset.checked_add(dev_rel_off)
+                && let Some(dev_bytes) = dev_len_chars.checked_mul(2)
+                && let Some(abs_dev_end) = abs_dev_off.checked_add(dev_bytes)
+                && let Some(slice) = data.get(abs_dev_off..abs_dev_end)
+            {
+                read_utf16_le_nul(slice)
             } else {
                 String::new()
             };

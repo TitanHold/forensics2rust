@@ -98,22 +98,25 @@ pub fn format_file_attributes(attrs: u32) -> String {
 }
 
 fn read_u16_le(b: &[u8], off: usize) -> Result<u16, ForensicError> {
-    let s = b
-        .get(off..off + 2)
+    let s = off
+        .checked_add(2)
+        .and_then(|end| b.get(off..end))
         .ok_or_else(|| ForensicError::parse("SHLLINK", format!("truncated u16 at 0x{off:X}")))?;
     Ok(u16::from_le_bytes([s[0], s[1]]))
 }
 
 fn read_u32_le(b: &[u8], off: usize) -> Result<u32, ForensicError> {
-    let s = b
-        .get(off..off + 4)
+    let s = off
+        .checked_add(4)
+        .and_then(|end| b.get(off..end))
         .ok_or_else(|| ForensicError::parse("SHLLINK", format!("truncated u32 at 0x{off:X}")))?;
     Ok(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
 
 fn read_u64_le(b: &[u8], off: usize) -> Result<u64, ForensicError> {
-    let s = b
-        .get(off..off + 8)
+    let s = off
+        .checked_add(8)
+        .and_then(|end| b.get(off..end))
         .ok_or_else(|| ForensicError::parse("SHLLINK", format!("truncated u64 at 0x{off:X}")))?;
     Ok(u64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]))
 }
@@ -164,19 +167,19 @@ pub fn parse_lnk(bytes: &[u8]) -> Result<(ShellLink, usize), ForensicError> {
     if (link_flags & FLAG_HAS_LINK_TARGET_ID_LIST) != 0 {
         let id_list_size = read_u16_le(bytes, pos)? as usize;
         pos += 2;
-        if pos + id_list_size > bytes.len() {
+        let Some(id_end) = pos.checked_add(id_list_size).filter(|&end| end <= bytes.len()) else {
             return Err(ForensicError::parse(
                 "SHLLINK",
                 format!("LinkTargetIDList size {id_list_size} exceeds buffer"),
             ));
-        }
-        let decoded = parse_pidl(&bytes[pos..pos + id_list_size]);
+        };
+        let decoded = parse_pidl(&bytes[pos..id_end]);
         let joined = join_pidl_path(&decoded.items);
         if !joined.is_empty() {
             id_list_path = Some(joined);
         }
         id_list_items = decoded.items;
-        pos += id_list_size;
+        pos = id_end;
     }
 
     // 2. LinkInfo
@@ -186,13 +189,19 @@ pub fn parse_lnk(bytes: &[u8]) -> Result<(ShellLink, usize), ForensicError> {
         if li_size == 0 {
             pos += 4;
         } else {
-            if li_size < 28 || pos + li_size > bytes.len() {
+            let Some(li_end) = pos.checked_add(li_size).filter(|&end| end <= bytes.len()) else {
+                return Err(ForensicError::parse(
+                    "SHLLINK",
+                    format!("invalid or truncated LinkInfo size {li_size}"),
+                ));
+            };
+            if li_size < 28 {
                 return Err(ForensicError::parse(
                     "SHLLINK",
                     format!("invalid or truncated LinkInfo size {li_size}"),
                 ));
             }
-            let li = &bytes[pos..pos + li_size];
+            let li = &bytes[pos..li_end];
             let li_hdr_size = read_u32_le(li, 4)? as usize;
             let li_flags = read_u32_le(li, 8)?;
             let vol_off = read_u32_le(li, 12)? as usize;
@@ -207,7 +216,7 @@ pub fn parse_lnk(bytes: &[u8]) -> Result<(ShellLink, usize), ForensicError> {
             let mut net_name = None;
 
             if (li_flags & 0x01) != 0 {
-                if vol_off > 0 && vol_off + 16 <= li.len() {
+                if vol_off > 0 && vol_off.checked_add(16).is_some_and(|end| end <= li.len()) {
                     let v = &li[vol_off..];
                     let v_size = read_u32_le(v, 0)? as usize;
                     let v_end = v_size.min(v.len());
@@ -248,7 +257,7 @@ pub fn parse_lnk(bytes: &[u8]) -> Result<(ShellLink, usize), ForensicError> {
                 }
             }
 
-            if (li_flags & 0x02) != 0 && net_off > 0 && net_off + 20 <= li.len() {
+            if (li_flags & 0x02) != 0 && net_off > 0 && net_off.checked_add(20).is_some_and(|end| end <= li.len()) {
                 let n = &li[net_off..];
                 let n_size = read_u32_le(n, 0)? as usize;
                 let n_end = n_size.min(n.len());
@@ -316,7 +325,7 @@ pub fn parse_lnk(bytes: &[u8]) -> Result<(ShellLink, usize), ForensicError> {
                 common_path_suffix,
                 resolved_path,
             });
-            pos += li_size;
+            pos = li_end;
         }
     }
 
@@ -329,14 +338,19 @@ pub fn parse_lnk(bytes: &[u8]) -> Result<(ShellLink, usize), ForensicError> {
         let char_count = read_u16_le(bytes, pos)? as usize;
         pos += 2;
         let byte_len = if is_unicode {
-            char_count.saturating_mul(2)
+            char_count
+                .checked_mul(2)
+                .ok_or_else(|| ForensicError::parse("SHLLINK", "StringData length overflow"))?
         } else {
             char_count
         };
+        let end = pos
+            .checked_add(byte_len)
+            .ok_or_else(|| ForensicError::parse("SHLLINK", "StringData offset overflow"))?;
         let slice = bytes
-            .get(pos..pos + byte_len)
+            .get(pos..end)
             .ok_or_else(|| ForensicError::parse("SHLLINK", "truncated StringData"))?;
-        pos += byte_len;
+        pos = end;
         let val = if is_unicode {
             read_utf16_le(slice)
         } else {
@@ -358,19 +372,19 @@ pub fn parse_lnk(bytes: &[u8]) -> Result<(ShellLink, usize), ForensicError> {
     let mut special_folder_id = None;
     let mut known_folder_id = None;
 
-    while pos + 4 <= bytes.len() {
+    while pos.checked_add(4).is_some_and(|end| end <= bytes.len()) {
         let block_size = read_u32_le(bytes, pos)? as usize;
         if block_size < 4 {
             pos += 4;
             break;
         }
-        if pos + block_size > bytes.len() {
+        let Some(blk_end) = pos.checked_add(block_size).filter(|&end| end <= bytes.len()) else {
             return Err(ForensicError::parse(
                 "SHLLINK",
                 format!("truncated ExtraData block of size {block_size} at 0x{pos:X}"),
             ));
-        }
-        let blk = &bytes[pos..pos + block_size];
+        };
+        let blk = &bytes[pos..blk_end];
         if blk.len() >= 8 {
             let sig = read_u32_le(blk, 4)?;
             match sig {
@@ -415,7 +429,7 @@ pub fn parse_lnk(bytes: &[u8]) -> Result<(ShellLink, usize), ForensicError> {
                 _ => {}
             }
         }
-        pos += block_size;
+        pos = blk_end;
     }
 
     let target_path = link_info
