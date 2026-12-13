@@ -1557,3 +1557,245 @@ fn lv_versioned_single_zero_byte_tombstone_skipped_cleanly() {
         assert_eq!(tbl.rows[2].values.get("Payload"), Some(&EseValue::Binary(payload_zero)));
     }
 }
+
+#[test]
+fn lv_cumulative_chunk_overflow_warns_and_errors_across_all_paths_and_compress_caps() {
+    use crate::ese::compress::{MAX_DECOMPRESSED_BYTES, decompress_ese_value};
+    use crate::ese::lv::{LongValueIndex, MAX_LONG_VALUE_BYTES};
+
+    assert_eq!(MAX_LONG_VALUE_BYTES, 16 * 1024 * 1024);
+
+    // 1. End-to-end ESE DB with 257 LZ4 chunks (each 65,535 bytes -> 16,842,495 > 16 MiB)
+    let mut b = SyntheticEseBuilder::new(32768);
+    b.write_headers(3, 0x66BC);
+    let space_flags = PageFlags::ROOT | PageFlags::LEAF | PageFlags::SPACE_TREE;
+    b.write_leaf_page(2, 1, space_flags, 0, 0, &[], &[]);
+    b.write_leaf_page(3, 1, space_flags, 0, 0, &[], &[]);
+
+    let make_col = |tid: i32, cid: i32, ctyp: i32, sz: i32, flags: i32, name: &str| {
+        build_record(
+            &[
+                (1, Some(&tid.to_le_bytes())),
+                (2, Some(&2i16.to_le_bytes())),
+                (3, Some(&cid.to_le_bytes())),
+                (4, Some(&ctyp.to_le_bytes())),
+                (5, Some(&sz.to_le_bytes())),
+                (6, Some(&flags.to_le_bytes())),
+                (7, Some(&0i32.to_le_bytes())),
+                (8, Some(&[0u8])),
+                (9, Some(&0i16.to_le_bytes())),
+                (10, Some(&0i32.to_le_bytes())),
+                (11, Some(&0u16.to_le_bytes())),
+            ],
+            &[(128, Some(name.as_bytes()))],
+            &[],
+            true,
+            true,
+        )
+    };
+
+    let msys_rows = [
+        build_record(
+            &[
+                (1, Some(&1i32.to_le_bytes())),
+                (2, Some(&1i16.to_le_bytes())),
+                (3, Some(&88i32.to_le_bytes())),
+                (4, Some(&5i32.to_le_bytes())),
+                (5, Some(&0i32.to_le_bytes())),
+                (6, Some(&0i32.to_le_bytes())),
+                (7, Some(&0i32.to_le_bytes())),
+                (8, Some(&[0u8])),
+                (9, Some(&0i16.to_le_bytes())),
+                (10, Some(&0i32.to_le_bytes())),
+                (11, Some(&0u16.to_le_bytes())),
+            ],
+            &[(128, Some(b"LvOverflowTbl"))],
+            &[],
+            true,
+            true,
+        ),
+        build_record(
+            &[
+                (1, Some(&88i32.to_le_bytes())),
+                (2, Some(&4i16.to_le_bytes())),
+                (3, Some(&4i32.to_le_bytes())),
+                (4, Some(&6i32.to_le_bytes())),
+                (5, Some(&0i32.to_le_bytes())),
+                (6, Some(&0i32.to_le_bytes())),
+                (7, Some(&0i32.to_le_bytes())),
+                (8, Some(&[0u8])),
+                (9, Some(&0i16.to_le_bytes())),
+                (10, Some(&0i32.to_le_bytes())),
+                (11, Some(&0u16.to_le_bytes())),
+            ],
+            &[(128, Some(b"LV"))],
+            &[],
+            true,
+            true,
+        ),
+        make_col(88, 1, 4, 4, 0, "RowId"),
+        make_col(88, 256, 11, 0, 0x1000, "HugeBlob"),
+    ];
+    let msys_tags: Vec<(u8, usize, &[u8], &[u8])> = msys_rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let k = Box::leak(format!("o{i:02}").into_bytes().into_boxed_slice());
+            (0u8, 0usize, &*k, r.as_slice())
+        })
+        .collect();
+    b.write_leaf_page(
+        4,
+        2,
+        PageFlags::ROOT | PageFlags::LEAF | PageFlags::NEW_RECORD_FORMAT,
+        0,
+        0,
+        &[],
+        &msys_tags,
+    );
+
+    let big_lz4_chunk = encode_ese_lz4(&vec![0x41u8; 65_535]);
+    assert!(big_lz4_chunk.len() < 512);
+    let lid: u32 = 1;
+    let total_chunks = 257usize;
+    let total_logical = (total_chunks * 65_535) as u32;
+    let mut lv_items: Vec<(Vec<u8>, Vec<u8>)> = Vec::with_capacity(total_chunks + 1);
+    lv_items.push((
+        lid.to_be_bytes().to_vec(),
+        make_lv_root_value(1, total_logical).to_vec(),
+    ));
+    for i in 0..total_chunks {
+        lv_items.push((
+            make_lv_chunk_key_4(lid, (i * 65_535) as u32).to_vec(),
+            big_lz4_chunk.clone(),
+        ));
+    }
+
+    // Spread LV entries across leaf pages 7, 8, 9 under root branch page 6
+    let chunk_size = 90usize;
+    let mut leaf_pgnos = Vec::new();
+    for (page_idx, slice) in lv_items.chunks(chunk_size).enumerate() {
+        let pgno = 7 + page_idx as u32;
+        let tags: Vec<(u8, usize, &[u8], &[u8])> = slice
+            .iter()
+            .map(|(k, v)| (0u8, 0usize, k.as_slice(), v.as_slice()))
+            .collect();
+        b.write_leaf_page(
+            pgno,
+            88,
+            PageFlags::LEAF | PageFlags::LONG_VALUE | PageFlags::NEW_RECORD_FORMAT,
+            0,
+            0,
+            &[],
+            &tags,
+        );
+        leaf_pgnos.push((slice.last().unwrap().0.as_slice(), pgno));
+    }
+    b.write_branch_page(
+        6,
+        88,
+        PageFlags::ROOT | PageFlags::PARENT | PageFlags::LONG_VALUE | PageFlags::NEW_RECORD_FORMAT,
+        &leaf_pgnos,
+    );
+
+    let rec = build_record(
+        &[(1, Some(&1i32.to_le_bytes()))],
+        &[],
+        &[(256, 0x04, &lid.to_le_bytes())],
+        true,
+        true,
+    );
+    b.write_leaf_page(
+        5,
+        88,
+        PageFlags::ROOT | PageFlags::LEAF | PageFlags::NEW_RECORD_FORMAT,
+        0,
+        0,
+        &[],
+        &[(0, 0, b"r0", &rec)],
+    );
+
+    let db = EseDatabase::from_bytes(&b.build()).expect("overflow LV db");
+    let err = db
+        .read_table("LvOverflowTbl")
+        .expect_err("cumulative > 16 MiB LV chunks must return Err");
+    assert!(
+        matches!(err, ForensicError::Parse { ref context, .. } if context == "ESE-LV"),
+        "expected ESE-LV Parse error, got {err:?}"
+    );
+
+    // 2. Direct LongValueIndex::resolve_column across all 3 paths (warning + Err("ESE-LV"))
+    let half_plus = MAX_LONG_VALUE_BYTES / 2 + 1;
+    let lid_bytes = 7u32.to_le_bytes();
+
+    // Path 1: uncompressed concatenation (!should_decompress)
+    let idx_raw = LongValueIndex::from_test_chunks_4(
+        7,
+        Some((half_plus * 2) as u32),
+        vec![
+            (0, vec![0xAAu8; half_plus]),
+            (half_plus as u32, vec![0xBBu8; half_plus]),
+        ],
+    );
+    let mut w1 = Vec::new();
+    let e1 = idx_raw
+        .resolve_column(&lid_bytes, false, false, &mut w1)
+        .expect_err("uncompressed concatenation overflow must fail");
+    assert!(matches!(e1, ForensicError::Parse { ref context, .. } if context == "ESE-LV"));
+    assert_eq!(w1.len(), 1);
+    assert!(w1[0].message.contains("exceeds safety cap"));
+
+    // Path 2: whole-stream compressed concatenation (tagged_compressed=true, chunk[1] lacks compression header)
+    let mut stream_c0 = vec![0x01u8];
+    stream_c0.resize(half_plus, 0xCC);
+    let stream_c1 = vec![0x00u8; half_plus];
+    let idx_whole = LongValueIndex::from_test_chunks_4(
+        7,
+        Some((half_plus * 2) as u32),
+        vec![(0, stream_c0), (half_plus as u32, stream_c1)],
+    );
+    let mut w2 = Vec::new();
+    let e2 = idx_whole
+        .resolve_column(&lid_bytes, true, false, &mut w2)
+        .expect_err("whole-stream compressed concatenation overflow must fail");
+    assert!(matches!(e2, ForensicError::Parse { ref context, .. } if context == "ESE-LV"));
+    assert_eq!(w2.len(), 1);
+    assert!(w2[0].message.contains("exceeds safety cap"));
+
+    // Path 3: per-chunk decompression loop
+    let per_chunk_raw = vec![0x41u8; 65_535];
+    let per_chunk_lz4 = encode_ese_lz4(&per_chunk_raw);
+    let per_chunks: Vec<(u32, Vec<u8>)> = (0..257).map(|i| ((i * 65_535) as u32, per_chunk_lz4.clone())).collect();
+    let idx_loop = LongValueIndex::from_test_chunks_4(7, Some((257 * 65_535) as u32), per_chunks);
+    let mut w3 = Vec::new();
+    let e3 = idx_loop
+        .resolve_column(&lid_bytes, false, true, &mut w3)
+        .expect_err("per-chunk cumulative overflow must fail");
+    assert!(matches!(e3, ForensicError::Parse { ref context, .. } if context == "ESE-LV"));
+    assert_eq!(w3.len(), 1);
+    assert!(w3[0].message.contains("exceeds safety cap"));
+
+    // 3. compress.rs MAX_DECOMPRESSED_BYTES on 0x01 raw wrapper, 0x08 7-bit ASCII, and 0x10 7-bit Unicode
+    let mut cw = Vec::new();
+    let mut over_raw = Vec::with_capacity(MAX_DECOMPRESSED_BYTES + 2);
+    over_raw.push(0x01);
+    over_raw.resize(MAX_DECOMPRESSED_BYTES + 2, 0x41);
+    assert!(matches!(
+        decompress_ese_value(&over_raw, &mut cw),
+        Err(ForensicError::Parse { .. })
+    ));
+
+    let mut over_7bit_ascii = vec![0x08u8];
+    over_7bit_ascii.resize(MAX_DECOMPRESSED_BYTES + 1, 0x41);
+    assert!(matches!(
+        decompress_ese_value(&over_7bit_ascii, &mut cw),
+        Err(ForensicError::Parse { .. })
+    ));
+
+    let mut over_7bit_uni = vec![0x10u8];
+    over_7bit_uni.resize(MAX_DECOMPRESSED_BYTES / 2 + 1, 0x41);
+    assert!(matches!(
+        decompress_ese_value(&over_7bit_uni, &mut cw),
+        Err(ForensicError::Parse { .. })
+    ));
+}

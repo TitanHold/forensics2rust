@@ -7,6 +7,9 @@ use forensics2rust_core::{ForensicError, crc32_ieee};
 
 /// Upper bound on decompressed Prefetch size (64 MiB) to guard against OOM from corrupt headers.
 pub const MAX_PREFETCH_UNCOMPRESSED: usize = 64 * 1024 * 1024;
+/// Maximum output-to-input expansion ratio allowed during `[MS-XCA]` decompression.
+pub const MAX_XCA_EXPANSION_RATIO: usize = 256;
+const MIN_XCA_OUTPUT_ALLOWANCE: usize = 256 * 1024;
 const MIN_PREFETCH_UNCOMPRESSED: usize = 84;
 const CHUNK_SIZE: usize = 65_536;
 const NUM_SYMBOLS: usize = 512;
@@ -55,10 +58,24 @@ pub fn decompress_mam(input: &[u8]) -> Result<Vec<u8>, ForensicError> {
         ));
     }
 
-    let mut out = Vec::with_capacity(uncompressed_size.min(1024 * 1024));
+    let max_by_ratio = input
+        .len()
+        .saturating_mul(MAX_XCA_EXPANSION_RATIO)
+        .max(MIN_XCA_OUTPUT_ALLOWANCE);
+    if uncompressed_size > max_by_ratio {
+        return Err(ForensicError::parse(
+            "XCA",
+            format!(
+                "uncompressed size {uncompressed_size} exceeds expansion limit {max_by_ratio} for {} compressed bytes",
+                input.len()
+            ),
+        ));
+    }
+
+    let mut out = Vec::with_capacity(uncompressed_size.min(CHUNK_SIZE));
 
     while out.len() < uncompressed_size {
-        if pos + 256 > input.len() {
+        if pos.checked_add(256).is_none_or(|end| end > input.len()) {
             return Err(ForensicError::parse(
                 "XCA",
                 "unexpected EOF reading 256-byte Huffman length table",
@@ -114,7 +131,7 @@ pub fn decompress_mam(input: &[u8]) -> Result<Vec<u8>, ForensicError> {
             let shift = MAX_BITS - len_usize;
             let base = (sym_code as usize) << shift;
             let span = 1usize << shift;
-            if base + span > TABLE_SIZE {
+            if base.checked_add(span).is_none_or(|end| end > TABLE_SIZE) {
                 return Err(ForensicError::parse("XCA", "Huffman table index overflow"));
             }
             for slot in 0..span {
@@ -123,7 +140,7 @@ pub fn decompress_mam(input: &[u8]) -> Result<Vec<u8>, ForensicError> {
             }
         }
 
-        if pos + 4 > input.len() {
+        if pos.checked_add(4).is_none_or(|end| end > input.len()) {
             return Err(ForensicError::parse("XCA", "unexpected EOF initializing XCA bitstream"));
         }
         let b0 = u16::from_le_bytes([input[pos], input[pos + 1]]);
@@ -131,14 +148,17 @@ pub fn decompress_mam(input: &[u8]) -> Result<Vec<u8>, ForensicError> {
         pos += 4;
         let mut bits_buf: u32 = (u32::from(b0) << 16) | u32::from(b1);
         let mut bits_avail: i32 = 32;
+        let mut real_bits: i32 = 32;
 
-        let consume = |n: u8, bits_buf: &mut u32, bits_avail: &mut i32, pos: &mut usize| {
+        let consume = |n: u8, bits_buf: &mut u32, bits_avail: &mut i32, real_bits: &mut i32, pos: &mut usize| {
             *bits_buf = bits_buf.wrapping_shl(u32::from(n));
             *bits_avail -= i32::from(n);
+            *real_bits -= i32::from(n);
             if *bits_avail < 16 {
-                let w = if *pos + 2 <= input.len() {
+                let w = if pos.checked_add(2).is_some_and(|end| end <= input.len()) {
                     let v = u16::from_le_bytes([input[*pos], input[*pos + 1]]);
                     *pos += 2;
+                    *real_bits += 16;
                     v
                 } else {
                     0
@@ -152,11 +172,14 @@ pub fn decompress_mam(input: &[u8]) -> Result<Vec<u8>, ForensicError> {
         while out.len() < block_end {
             let idx = ((bits_buf >> 17) & 0x7FFF) as usize;
             let len = table_len[idx];
+            if real_bits <= 0 || real_bits < i32::from(len) {
+                return Err(ForensicError::parse("XCA", "unexpected EOF in XCA bitstream"));
+            }
             if len == 0 {
                 return Err(ForensicError::parse("XCA", "invalid Huffman code in bitstream"));
             }
             let sym = table_sym[idx];
-            consume(len, &mut bits_buf, &mut bits_avail, &mut pos);
+            consume(len, &mut bits_buf, &mut bits_avail, &mut real_bits, &mut pos);
 
             if sym < 256 {
                 out.push(sym as u8);
@@ -172,7 +195,7 @@ pub fn decompress_mam(input: &[u8]) -> Result<Vec<u8>, ForensicError> {
                     let ml = input[pos];
                     pos += 1;
                     if ml == 255 {
-                        if pos + 2 > input.len() {
+                        if pos.checked_add(2).is_none_or(|end| end > input.len()) {
                             return Err(ForensicError::parse(
                                 "XCA",
                                 "unexpected EOF reading 16-bit match length",
@@ -181,7 +204,7 @@ pub fn decompress_mam(input: &[u8]) -> Result<Vec<u8>, ForensicError> {
                         let ml16 = u16::from_le_bytes([input[pos], input[pos + 1]]);
                         pos += 2;
                         if ml16 == 0 {
-                            if pos + 4 > input.len() {
+                            if pos.checked_add(4).is_none_or(|end| end > input.len()) {
                                 return Err(ForensicError::parse(
                                     "XCA",
                                     "unexpected EOF reading 32-bit match length",
@@ -204,8 +227,11 @@ pub fn decompress_mam(input: &[u8]) -> Result<Vec<u8>, ForensicError> {
                 let offset = if dist_bits == 0 {
                     1usize
                 } else {
+                    if real_bits < i32::from(dist_bits) {
+                        return Err(ForensicError::parse("XCA", "unexpected EOF in XCA bitstream"));
+                    }
                     let extra = (bits_buf >> (32 - u32::from(dist_bits))) & ((1u32 << dist_bits) - 1);
-                    consume(dist_bits, &mut bits_buf, &mut bits_avail, &mut pos);
+                    consume(dist_bits, &mut bits_buf, &mut bits_avail, &mut real_bits, &mut pos);
                     (1usize << dist_bits) + (extra as usize)
                 };
 
@@ -218,11 +244,11 @@ pub fn decompress_mam(input: &[u8]) -> Result<Vec<u8>, ForensicError> {
                         ),
                     ));
                 }
-                if out.len().saturating_add(match_len) > uncompressed_size {
+                if out.len().checked_add(match_len).is_none_or(|end| end > block_end) {
                     return Err(ForensicError::parse(
                         "XCA",
                         format!(
-                            "LZ77 match length {match_len} exceeds uncompressed size {uncompressed_size} at {}",
+                            "LZ77 match length {match_len} exceeds block end {block_end} at {}",
                             out.len()
                         ),
                     ));

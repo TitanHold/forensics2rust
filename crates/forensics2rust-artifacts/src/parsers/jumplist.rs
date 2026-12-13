@@ -72,22 +72,25 @@ pub fn lookup_app_name(app_id: &str) -> String {
 }
 
 fn read_u16_le(b: &[u8], off: usize) -> Result<u16, ForensicError> {
-    let s = b
-        .get(off..off + 2)
+    let s = off
+        .checked_add(2)
+        .and_then(|end| b.get(off..end))
         .ok_or_else(|| ForensicError::parse("JumpList", format!("truncated u16 at 0x{off:X}")))?;
     Ok(u16::from_le_bytes([s[0], s[1]]))
 }
 
 fn read_u32_le(b: &[u8], off: usize) -> Result<u32, ForensicError> {
-    let s = b
-        .get(off..off + 4)
+    let s = off
+        .checked_add(4)
+        .and_then(|end| b.get(off..end))
         .ok_or_else(|| ForensicError::parse("JumpList", format!("truncated u32 at 0x{off:X}")))?;
     Ok(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
 
 fn read_u64_le(b: &[u8], off: usize) -> Result<u64, ForensicError> {
-    let s = b
-        .get(off..off + 8)
+    let s = off
+        .checked_add(8)
+        .and_then(|end| b.get(off..end))
         .ok_or_else(|| ForensicError::parse("JumpList", format!("truncated u64 at 0x{off:X}")))?;
     Ok(u64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]))
 }
@@ -118,7 +121,7 @@ pub fn parse_destlist(bytes: &[u8]) -> Result<Vec<DestListEntry>, ForensicError>
     let mut entries = Vec::with_capacity(entry_count.min(4096));
 
     for _ in 0..entry_count {
-        if pos + 114 > bytes.len() {
+        if pos.checked_add(114).is_none_or(|end| end > bytes.len()) {
             return Err(ForensicError::parse(
                 "DestList",
                 format!("truncated DestList entry header at 0x{pos:X}"),
@@ -137,10 +140,11 @@ pub fn parse_destlist(bytes: &[u8]) -> Result<Vec<DestListEntry>, ForensicError>
         let (access_count, path, next_pos) = if version <= 1 {
             let path_chars = read_u16_le(bytes, pos + 0x70)? as usize;
             let str_start = pos + 0x72;
-            let str_end = str_start + path_chars * 2;
-            if str_end > bytes.len() {
-                return Err(ForensicError::parse("DestList", "truncated v1 DestList path"));
-            }
+            let str_end = path_chars
+                .checked_mul(2)
+                .and_then(|b| str_start.checked_add(b))
+                .filter(|&end| end <= bytes.len())
+                .ok_or_else(|| ForensicError::parse("DestList", "truncated v1 DestList path"))?;
             let path = read_utf16_le(&bytes[str_start..str_end]);
             let count = if access_score.is_finite() {
                 access_score.round().max(0.0) as u32
@@ -149,18 +153,19 @@ pub fn parse_destlist(bytes: &[u8]) -> Result<Vec<DestListEntry>, ForensicError>
             };
             (count, path, str_end)
         } else {
-            if pos + 130 > bytes.len() {
+            if pos.checked_add(130).is_none_or(|end| end > bytes.len()) {
                 return Err(ForensicError::parse("DestList", "truncated v3/v4/v6 DestList entry"));
             }
             let access_count = read_u32_le(bytes, pos + 0x74)?;
             let path_chars = read_u16_le(bytes, pos + 0x80)? as usize;
             let str_start = pos + 0x82;
-            let str_end = str_start + path_chars * 2;
-            if str_end > bytes.len() {
-                return Err(ForensicError::parse("DestList", "truncated v3/v4/v6 DestList path"));
-            }
+            let str_end = path_chars
+                .checked_mul(2)
+                .and_then(|b| str_start.checked_add(b))
+                .filter(|&end| end <= bytes.len())
+                .ok_or_else(|| ForensicError::parse("DestList", "truncated v3/v4/v6 DestList path"))?;
             let path = read_utf16_le(&bytes[str_start..str_end]);
-            let next = (str_end + 4).min(bytes.len());
+            let next = str_end.checked_add(4).map_or(bytes.len(), |n| n.min(bytes.len()));
             (access_count, path, next)
         };
 
@@ -346,7 +351,7 @@ pub fn parse_custom_destinations(
             let mut recovered = Vec::new();
             let mut idx = 0usize;
             let mut search_pos = 0usize;
-            while search_pos + 20 <= bytes.len() {
+            while search_pos.checked_add(20).is_some_and(|end| end <= bytes.len()) {
                 if bytes[search_pos..].starts_with(&CLSID_SHELL_LINK)
                     && bytes.get(search_pos + 16..search_pos + 20) == Some(&[0x4C, 0x00, 0x00, 0x00])
                     && let Ok((lnk, consumed)) = parse_lnk(&bytes[search_pos + 16..])
@@ -376,7 +381,7 @@ pub fn parse_custom_destinations(
                         raw_bytes: bytes[search_pos + 16..].iter().copied().take(4096).collect(),
                     });
                     idx += 1;
-                    search_pos += 16 + consumed.max(1);
+                    search_pos = search_pos.saturating_add(16).saturating_add(consumed.max(1));
                     continue;
                 }
                 search_pos += 1;
@@ -416,10 +421,11 @@ fn parse_custom_destinations_strict(
                 // Custom category: u16 char count + UTF-16LE title + u32 item_count
                 let title_chars = read_u16_le(bytes, pos)? as usize;
                 pos += 2;
-                let title_end = pos + title_chars * 2;
-                if title_end > bytes.len() {
-                    return Err(ForensicError::parse("CustomDestinations", "truncated category title"));
-                }
+                let title_end = title_chars
+                    .checked_mul(2)
+                    .and_then(|b| pos.checked_add(b))
+                    .filter(|&end| end <= bytes.len())
+                    .ok_or_else(|| ForensicError::parse("CustomDestinations", "truncated category title"))?;
                 let title = read_utf16_le(&bytes[pos..title_end]);
                 pos = title_end;
                 let cnt = read_u32_le(bytes, pos)? as usize;
@@ -447,8 +453,9 @@ fn parse_custom_destinations_strict(
         };
 
         for item_idx in 0..item_count.min(1024) {
-            let clsid = bytes
-                .get(pos..pos + 16)
+            let clsid = pos
+                .checked_add(16)
+                .and_then(|end| bytes.get(pos..end))
                 .ok_or_else(|| ForensicError::parse("CustomDestinations", "truncated CLSID_ShellLink"))?;
             if clsid != CLSID_SHELL_LINK {
                 return Err(ForensicError::parse(
@@ -458,7 +465,11 @@ fn parse_custom_destinations_strict(
             }
             pos += 16;
             let (lnk, consumed) = parse_lnk(&bytes[pos..])?;
-            let raw_bytes = bytes[pos..pos + consumed].iter().copied().take(4096).collect();
+            let raw_bytes = bytes[pos..pos.saturating_add(consumed)]
+                .iter()
+                .copied()
+                .take(4096)
+                .collect();
             pos += consumed;
 
             let full_path = lnk.target_path.clone().or_else(|| lnk.name.clone()).unwrap_or_default();

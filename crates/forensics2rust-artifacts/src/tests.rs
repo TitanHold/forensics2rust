@@ -20,7 +20,9 @@ use crate::parsers::pidl::{ShellItemKind, dos_datetime_to_utc, join_pidl_path, p
 use crate::parsers::prefetch::parse_prefetch;
 use crate::parsers::setupapi_log::parse_setupapi_dev_log;
 use crate::parsers::shimcache::parse_shimcache;
-use crate::parsers::xca::{decompress_mam, test_encoder::compress_mam_xca};
+use crate::parsers::xca::{
+    MAX_PREFETCH_UNCOMPRESSED, MAX_XCA_EXPANSION_RATIO, decompress_mam, test_encoder::compress_mam_xca,
+};
 use crate::providers::{
     ExecutedProgramsProvider, JumpListsProvider, LastActivityProvider, MuiCacheProvider, OpenSaveProvider,
     PreviousFilesProvider, RecentFilesProvider, ShadowCopyProvider, ShellBagsProvider, UsbDevicesProvider,
@@ -983,4 +985,159 @@ fn previous_files_provider_multi_shadow_strictly_enforces_max_entries() {
     );
     let table = prov.query(&TableQuery::default()).unwrap();
     assert_eq!(table.total_rows, 4);
+}
+
+#[test]
+fn xca_rejects_275_byte_64mib_bomb() {
+    assert_eq!(MAX_XCA_EXPANSION_RATIO, 256);
+
+    let mut bomb = Vec::from(*b"MAM\x04");
+    bomb.extend_from_slice(&(MAX_PREFETCH_UNCOMPRESSED as u32).to_le_bytes());
+    bomb.extend(std::iter::repeat_n(0x99u8, 256));
+    bomb.extend_from_slice(&[0u8; 11]);
+    assert_eq!(bomb.len(), 275);
+
+    let err = decompress_mam(&bomb).expect_err("275-byte 64 MiB MAM bomb must be rejected");
+    assert!(
+        matches!(err, ForensicError::Parse { ref message, .. } if message.contains("expansion limit")),
+        "expected expansion limit error, got {err:?}"
+    );
+    assert!(matches!(parse_prefetch(&bomb), Err(ForensicError::Parse { .. })));
+}
+
+#[test]
+fn xca_rejects_truncated_bitstream_past_eof() {
+    // 1. Truncated during Huffman symbol decode (3 literals decoded, 4th has only 5 real bits < 9)
+    let mut trunc_sym = Vec::from(*b"MAM\x04");
+    trunc_sym.extend_from_slice(&200u32.to_le_bytes());
+    trunc_sym.extend(std::iter::repeat_n(0x99u8, 256));
+    // 0b001000001 (0x41) x 3 + 5 bits (0b00100) packed into 2 x u16 LE words
+    trunc_sym.extend_from_slice(&0x4120u16.to_le_bytes());
+    trunc_sym.extend_from_slice(&0x4844u16.to_le_bytes());
+    let err_sym = decompress_mam(&trunc_sym).expect_err("truncated symbol bitstream must fail");
+    assert!(
+        matches!(err_sym, ForensicError::Parse { ref message, .. } if message.contains("unexpected EOF in XCA bitstream")),
+        "expected bitstream EOF error, got {err_sym:?}"
+    );
+
+    // 2. Truncated during extra dist_bits decode (literal 'A' + match with dist_bits=15, only 14 real bits left)
+    let mut trunc_dist = Vec::from(*b"MAM\x04");
+    trunc_dist.extend_from_slice(&100u32.to_le_bytes());
+    trunc_dist.extend(std::iter::repeat_n(0x99u8, 256));
+    // sym0=0x041 (9 bits) + sym1=496=0x1F0 (dist_bits=15, 9 bits) -> word0=0x41FC, word1=0x0000
+    trunc_dist.extend_from_slice(&0x41FCu16.to_le_bytes());
+    trunc_dist.extend_from_slice(&0x0000u16.to_le_bytes());
+    let err_dist = decompress_mam(&trunc_dist).expect_err("truncated extra dist_bits must fail");
+    assert!(
+        matches!(err_dist, ForensicError::Parse { ref message, .. } if message.contains("unexpected EOF in XCA bitstream")),
+        "expected bitstream EOF error, got {err_dist:?}"
+    );
+
+    // 3. Truncated valid compressed stream
+    let valid = compress_mam_xca(&[b'X'; 200], false, false);
+    assert!(matches!(
+        decompress_mam(&valid[..valid.len() - 6]),
+        Err(ForensicError::Parse { .. })
+    ));
+}
+
+#[test]
+fn xca_rejects_lz77_match_exceeding_block_end() {
+    // 2-chunk stream: uncompressed_size = 65_636 (CHUNK_SIZE + 100), block_end = 65_536.
+    // Literal 'Z' (1 byte) + match len 65_539 => 65_540 <= uncompressed_size (65_636) but > block_end (65_536).
+    let mut stream = Vec::from(*b"MAM\x04");
+    stream.extend_from_slice(&65_636u32.to_le_bytes());
+    stream.extend(std::iter::repeat_n(0x99u8, 256));
+    stream.extend_from_slice(&0x2D43u16.to_le_bytes());
+    stream.extend_from_slice(&0xC000u16.to_le_bytes());
+    stream.extend_from_slice(&0u16.to_le_bytes());
+    stream.push(255);
+    stream.extend_from_slice(&0u16.to_le_bytes());
+    stream.extend_from_slice(&65_536u32.to_le_bytes());
+
+    let err = decompress_mam(&stream).expect_err("LZ77 match past block_end must fail");
+    assert!(
+        matches!(err, ForensicError::Parse { ref message, .. } if message.contains("exceeds block end")),
+        "expected block end error, got {err:?}"
+    );
+}
+
+#[test]
+fn prefetch_lnk_pidl_and_jumplist_handle_overflowing_32bit_offsets_cleanly() {
+    // 1. Prefetch with u32::MAX-range section/metric/volume offsets and lengths
+    let mut scca = build_synthetic_scca(&SyntheticSccaSpec {
+        version: 30,
+        exe_name: "TEST.EXE",
+        hash: 0x1122_3344,
+        run_count: 1,
+        last_runs: &[ft(ts(2025, 5, 10, 12, 0, 0))],
+        loaded_files: &["\\VOLUME{1}\\TEST.EXE"],
+        volumes: &[("\\VOLUME{1}", 0x1234_5678, ft(ts(2025, 5, 10, 12, 0, 0)))],
+        v30_variant2_0x128: true,
+    });
+    // Set fn_off = u32::MAX - 2, fn_len = 0x8000_0001 on metric 0 (at 0x128)
+    scca[0x128 + 12..0x128 + 16].copy_from_slice(&(u32::MAX - 2).to_le_bytes());
+    scca[0x128 + 16..0x128 + 20].copy_from_slice(&0x8000_0001u32.to_le_bytes());
+    // Set filename_strings_offset = u32::MAX - 4, filename_strings_size = 16
+    scca[0x64..0x68].copy_from_slice(&(u32::MAX - 4).to_le_bytes());
+    scca[0x68..0x6C].copy_from_slice(&16u32.to_le_bytes());
+    let parsed_pf = parse_prefetch(&scca).expect("overflowing prefetch offsets must not panic");
+    assert!(parsed_pf.loaded_files.is_empty());
+    assert!(parsed_pf.metrics[0].filename.is_none());
+
+    // Also overflowing metrics_offset / volumes_info_offset
+    scca[0x54..0x58].copy_from_slice(&(u32::MAX - 8).to_le_bytes());
+    scca[0x6C..0x70].copy_from_slice(&(u32::MAX - 8).to_le_bytes());
+    let _ = parse_prefetch(&scca).expect("u32::MAX metrics/volumes offsets must not panic");
+
+    // 2. LNK with u32::MAX-range LinkInfo size and ExtraData block_size
+    let mut bad_lnk = vec![0u8; 84];
+    bad_lnk[0..4].copy_from_slice(&0x4Cu32.to_le_bytes());
+    bad_lnk[0x04..0x14].copy_from_slice(&crate::parsers::lnk::CLSID_SHELL_LINK);
+    bad_lnk[0x14..0x18].copy_from_slice(&0x02u32.to_le_bytes()); // FLAG_HAS_LINK_INFO
+    bad_lnk[76..80].copy_from_slice(&(u32::MAX - 4).to_le_bytes());
+    assert!(matches!(parse_lnk(&bad_lnk), Err(ForensicError::Parse { .. })));
+
+    let mut bad_ext = vec![0u8; 84];
+    bad_ext[0..4].copy_from_slice(&0x4Cu32.to_le_bytes());
+    bad_ext[0x04..0x14].copy_from_slice(&crate::parsers::lnk::CLSID_SHELL_LINK);
+    bad_ext[76..80].copy_from_slice(&(u32::MAX - 4).to_le_bytes());
+    assert!(matches!(parse_lnk(&bad_ext), Err(ForensicError::Parse { .. })));
+
+    // 3. PIDL with u32::MAX-range 1SPS block_size and val_size (must terminate without panic/loop)
+    let mut pidl_body = vec![0x31u8, 0x00];
+    let mut sps = Vec::new();
+    sps.extend_from_slice(&(u32::MAX - 4).to_le_bytes()); // block_size
+    sps.extend_from_slice(b"1SPS");
+    sps.extend_from_slice(&[0u8; 16]); // format GUID
+    sps.extend_from_slice(&(u32::MAX - 4).to_le_bytes()); // val_size
+    sps.extend_from_slice(&10u32.to_le_bytes());
+    sps.push(0);
+    sps.extend_from_slice(&31u32.to_le_bytes());
+    sps.extend_from_slice(&u32::MAX.to_le_bytes());
+    pidl_body.extend_from_slice(&sps);
+    let mut pidl_buf = ((pidl_body.len() + 2) as u16).to_le_bytes().to_vec();
+    pidl_buf.extend_from_slice(&pidl_body);
+    pidl_buf.extend_from_slice(&0u16.to_le_bytes());
+    let decoded_pidl = parse_pidl(&pidl_buf);
+    assert_eq!(decoded_pidl.items.len(), 1);
+
+    // 4. DestList & CustomDestinations with truncated / overflowing entry sizes
+    let mut bad_dl = vec![0u8; 32 + 130];
+    bad_dl[0..4].copy_from_slice(&6u32.to_le_bytes());
+    bad_dl[4..8].copy_from_slice(&1u32.to_le_bytes());
+    bad_dl[32 + 0x80..32 + 0x82].copy_from_slice(&u16::MAX.to_le_bytes());
+    assert!(matches!(
+        crate::parsers::jumplist::parse_destlist(&bad_dl),
+        Err(ForensicError::Parse { .. })
+    ));
+
+    let mut bad_cd = vec![0u8; 20];
+    bad_cd[4..8].copy_from_slice(&1u32.to_le_bytes());
+    bad_cd[12..16].copy_from_slice(&0u32.to_le_bytes());
+    bad_cd[16..18].copy_from_slice(&u16::MAX.to_le_bytes());
+    assert!(matches!(
+        parse_custom_destinations(&bad_cd, "test"),
+        Err(ForensicError::Parse { .. })
+    ));
 }

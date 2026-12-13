@@ -698,3 +698,51 @@ fn eval_attr_frags_and_write_xml_enforce_array_and_byte_bounds() {
         .expect_err("write_xml must enforce max_bytes on escaped attributes");
     assert!(matches!(err, ForensicError::Parse { .. }));
 }
+
+#[test]
+fn overflowing_32bit_name_and_template_offsets_fail_cleanly() {
+    let mut chunk = vec![0u8; 65_536];
+    let start = CHUNK_HEADER_END;
+
+    // 1. Out-of-bounds u32::MAX-range Name offset inside OpenStartElementTag
+    let mut p = start;
+    chunk[p..p + 4].copy_from_slice(&[0x0F, 0x01, 0x01, 0x00]);
+    p += 4;
+    chunk[p] = 0x01;
+    chunk[p + 1..p + 3].copy_from_slice(&0xFFFFu16.to_le_bytes());
+    chunk[p + 3..p + 7].copy_from_slice(&0u32.to_le_bytes());
+    chunk[p + 7..p + 11].copy_from_slice(&0xFFFF_FFF8u32.to_le_bytes());
+    chunk[p + 11] = 0x03;
+    chunk[p + 12] = 0x00;
+    let mut cache = ChunkCache::default();
+    assert!(matches!(
+        decode_binxml_to_xml(&chunk, start, p + 13, &mut cache),
+        Err(ForensicError::Parse { .. })
+    ));
+
+    // 2. Out-of-bounds u32::MAX-range TemplateDefinition offset
+    let mut q = start;
+    chunk[q..q + 4].copy_from_slice(&[0x0F, 0x01, 0x01, 0x00]);
+    q += 4;
+    q = write_template_instance_hdr(&mut chunk, q, 1, 0xFFFF_FFF0);
+    q = write_empty_sub_array(&mut chunk, q);
+    chunk[q] = 0x00;
+    assert!(matches!(
+        decode_binxml_to_xml(&chunk, start, q + 1, &mut cache),
+        Err(ForensicError::Parse { .. })
+    ));
+
+    // 3. Inline TemplateDefinition with data_size = u32::MAX
+    let mut r = start;
+    chunk[r..r + 4].copy_from_slice(&[0x0F, 0x01, 0x01, 0x00]);
+    r += 4;
+    let tpl_off = (r + 10) as u32;
+    r = write_template_instance_hdr(&mut chunk, r, 2, tpl_off);
+    let (_, size_slot, body_start) = write_template_def_hdr(&mut chunk, r);
+    chunk[size_slot..size_slot + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+    chunk[body_start] = 0x00;
+    assert!(matches!(
+        decode_binxml_to_xml(&chunk, start, body_start + 1, &mut cache),
+        Err(ForensicError::Parse { .. })
+    ));
+}

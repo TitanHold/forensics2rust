@@ -1,16 +1,16 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.9.0.schema.json
 
-PackageIdentifier: adpaolucci.forensics2rust
+PackageIdentifier: TitanHold.forensics2rust
 PackageVersion: 0.1.0
 PackageLocale: en-US
-Publisher: adpaolucci
+Publisher: TitanHold
 PublisherUrl: https://github.com/TitanHold
 PublisherSupportUrl: https://github.com/TitanHold/forensics2rust/issues
 PackageName: Forensics2Rust
 PackageUrl: https://guap.ca/forensics2rust/
 License: Apache-2.0
 LicenseUrl: https://github.com/TitanHold/forensics2rust/blob/main/LICENSE
-Copyright: Copyright (c) 2026 adpaolucci
+Copyright: Copyright (c) 2026 TitanHold
 ShortDescription: 100% pure-Rust 45-tool read-only Windows DFIR suite with Win32 (WinSafe) & Iced GUIs, CLI, and MCP server.
 Description: >-
   forensics2rust is a pure-Rust read-only Windows Digital Forensics and Incident Response (DFIR) suite spanning

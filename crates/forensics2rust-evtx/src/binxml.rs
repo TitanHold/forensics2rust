@@ -1131,8 +1131,14 @@ fn resolve_name(cur: &mut Cursor<'_>, name_offset: u32, cache: &mut ChunkCache) 
     let off = name_offset as usize;
     if off == cur.pos {
         let name = read_name_struct(cur.chunk, off, cur.end)?;
-        let total_len = 10 + name.utf16_len * 2;
-        cur.pos = off + total_len;
+        let total_len = name
+            .utf16_len
+            .checked_mul(2)
+            .and_then(|b| b.checked_add(10))
+            .ok_or_else(|| ForensicError::parse("BinXML", "Name length overflow"))?;
+        cur.pos = off
+            .checked_add(total_len)
+            .ok_or_else(|| ForensicError::parse("BinXML", "Name offset overflow"))?;
         return cache_parsed_name(cache, name_offset, name.text);
     }
 
@@ -1157,16 +1163,19 @@ struct ParsedName {
 }
 
 fn read_name_struct(chunk: &[u8], off: usize, limit: usize) -> Result<ParsedName, ForensicError> {
-    if off + 10 > limit {
+    if off.checked_add(10).is_none_or(|end| end > limit) {
         return Err(ForensicError::parse(
             "BinXML",
             format!("truncated Name header at chunk offset 0x{off:x}"),
         ));
     }
     let num_chars = usize::from(u16::from_le_bytes([chunk[off + 6], chunk[off + 7]]));
+    let byte_len = num_chars
+        .checked_mul(2)
+        .ok_or_else(|| ForensicError::parse("BinXML", "Name UTF-16 length overflow"))?;
     let total_end = off
         .checked_add(10)
-        .and_then(|v| v.checked_add(num_chars * 2))
+        .and_then(|v| v.checked_add(byte_len))
         .ok_or_else(|| ForensicError::parse("BinXML", "Name length overflow"))?;
     if total_end > limit {
         return Err(ForensicError::parse(
@@ -1174,7 +1183,7 @@ fn read_name_struct(chunk: &[u8], off: usize, limit: usize) -> Result<ParsedName
             format!("truncated Name string ({num_chars} chars) at chunk offset 0x{off:x}"),
         ));
     }
-    let text = read_utf16_le(&chunk[off + 8..off + 8 + num_chars * 2]);
+    let text = read_utf16_le(&chunk[off + 8..off + 8 + byte_len]);
     Ok(ParsedName {
         text,
         utf16_len: num_chars,
@@ -1246,19 +1255,18 @@ fn resolve_template(
 
     let off = template_offset as usize;
     if off == cur.pos {
-        if off + 24 > cur.end {
+        let Some(body_start) = off.checked_add(24).filter(|&end| end <= cur.end) else {
             return Err(ForensicError::parse(
                 "BinXML",
                 format!("truncated inline TemplateDefinition at 0x{off:x}"),
             ));
-        }
+        };
         let data_size = u32::from_le_bytes([
             cur.chunk[off + 20],
             cur.chunk[off + 21],
             cur.chunk[off + 22],
             cur.chunk[off + 23],
         ]) as usize;
-        let body_start = off + 24;
         let body_end = body_start
             .checked_add(data_size)
             .ok_or_else(|| ForensicError::parse("BinXML", "template data_size overflow"))?;
@@ -1298,7 +1306,7 @@ fn resolve_template(
         return Ok((cached.nodes.clone(), combined_depth));
     }
 
-    if off < CHUNK_HEADER_END || off + 24 > cur.chunk.len() {
+    if off < CHUNK_HEADER_END || off.checked_add(24).is_none_or(|end| end > cur.chunk.len()) {
         return Err(ForensicError::parse(
             "BinXML",
             format!("out-of-bounds TemplateDefinition offset 0x{template_offset:x}"),

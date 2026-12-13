@@ -1,6 +1,6 @@
 use forensics2rust_core::{DiagnosticWarning, ForensicError, WarningSeverity};
 
-const MAX_DECOMPRESSED_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_DECOMPRESSED_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecompressOutcome {
@@ -26,20 +26,43 @@ pub fn decompress_ese_value(
     };
 
     if hdr == 0x01 {
+        let raw = &data[1..];
+        if raw.len() > MAX_DECOMPRESSED_BYTES {
+            return Err(ForensicError::parse(
+                "ESE RAW",
+                format!(
+                    "uncompressed 0x01 wrapper size {} exceeds safety cap {MAX_DECOMPRESSED_BYTES}",
+                    raw.len()
+                ),
+            ));
+        }
         return Ok(DecompressOutcome::Decompressed {
-            bytes: data[1..].to_vec(),
+            bytes: raw.to_vec(),
             is_utf16_expanded: false,
         });
     }
 
     match hdr & 0xF8 {
         0x08 => Ok(DecompressOutcome::Decompressed {
-            bytes: decompress_7bit_ascii_with_options(&data[1..], (hdr & 0x07) == 7),
+            bytes: decompress_7bit_ascii_checked(&data[1..], (hdr & 0x07) == 7, MAX_DECOMPRESSED_BYTES)?,
             is_utf16_expanded: false,
         }),
         0x10 => {
-            let ascii = decompress_7bit_ascii_with_options(&data[1..], (hdr & 0x07) == 7);
-            let mut utf16 = Vec::with_capacity(ascii.len() * 2);
+            let ascii = decompress_7bit_ascii_checked(&data[1..], (hdr & 0x07) == 7, MAX_DECOMPRESSED_BYTES / 2)?;
+            let utf16_len = ascii
+                .len()
+                .checked_mul(2)
+                .filter(|&len| len <= MAX_DECOMPRESSED_BYTES)
+                .ok_or_else(|| {
+                    ForensicError::parse(
+                        "ESE 7BIT",
+                        format!(
+                            "7-bit Unicode decompressed size {} exceeds safety cap {MAX_DECOMPRESSED_BYTES}",
+                            ascii.len().saturating_mul(2)
+                        ),
+                    )
+                })?;
+            let mut utf16 = Vec::with_capacity(utf16_len);
             for b in ascii {
                 utf16.push(b);
                 utf16.push(0x00);
@@ -81,11 +104,30 @@ pub fn is_known_ese_compression_header(hdr: u8) -> bool {
 }
 
 pub fn decompress_7bit_ascii(payload: &[u8]) -> Vec<u8> {
-    decompress_7bit_ascii_with_options(payload, false)
+    decompress_7bit_ascii_checked(payload, false, MAX_DECOMPRESSED_BYTES).unwrap_or_default()
 }
 
-fn decompress_7bit_ascii_with_options(payload: &[u8], keep_trailing_nul: bool) -> Vec<u8> {
-    let mut out = Vec::with_capacity((payload.len() * 8) / 7 + 1);
+fn decompress_7bit_ascii_checked(
+    payload: &[u8],
+    keep_trailing_nul: bool,
+    max_bytes: usize,
+) -> Result<Vec<u8>, ForensicError> {
+    let raw_chars = (payload.len() / 7)
+        .saturating_mul(8)
+        .saturating_add(((payload.len() % 7) * 8) / 7);
+    let min_chars = if keep_trailing_nul {
+        raw_chars
+    } else {
+        raw_chars.saturating_sub(1)
+    };
+    if min_chars > max_bytes {
+        return Err(ForensicError::parse(
+            "ESE 7BIT",
+            format!("7-bit decompressed size >= {min_chars} exceeds safety cap {max_bytes}"),
+        ));
+    }
+
+    let mut out = Vec::with_capacity(raw_chars.saturating_add(1).min(max_bytes));
     let mut bit_buf: u32 = 0;
     let mut bit_len: u8 = 0;
     let last_idx = payload.len().saturating_sub(1);
@@ -101,10 +143,16 @@ fn decompress_7bit_ascii_with_options(payload: &[u8], keep_trailing_nul: bool) -
             if !keep_trailing_nul && is_last && bit_len == 0 && ch == 0 {
                 break;
             }
+            if out.len() >= max_bytes {
+                return Err(ForensicError::parse(
+                    "ESE 7BIT",
+                    format!("7-bit decompressed size exceeds safety cap {max_bytes}"),
+                ));
+            }
             out.push(ch);
         }
     }
-    out
+    Ok(out)
 }
 
 /// `[MS-XCA]` §2.3 Plain LZ77 XPRESS decompression (`u16` LE uncompressed length prefix).

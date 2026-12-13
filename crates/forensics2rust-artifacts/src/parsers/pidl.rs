@@ -163,31 +163,37 @@ fn extract_1sps_props(bytes: &[u8]) -> (Option<String>, Option<DateTime<Utc>>) {
     let mut best_time: Option<DateTime<Utc>> = None;
 
     let mut pos = 0usize;
-    while pos + 24 <= bytes.len() {
+    while pos.checked_add(24).is_some_and(|end| end <= bytes.len()) {
         if &bytes[pos + 4..pos + 8] == b"1SPS" {
             let block_size = u32::from_le_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]]) as usize;
-            let block_end = if block_size >= 24 && pos + block_size <= bytes.len() {
-                pos + block_size
+            let block_end = if block_size >= 24
+                && let Some(end) = pos.checked_add(block_size)
+                && end <= bytes.len()
+            {
+                end
             } else {
                 bytes.len()
             };
             let mut p = pos + 24;
-            while p + 9 <= block_end {
+            while p.checked_add(9).is_some_and(|end| end <= block_end) {
                 let val_size = u32::from_le_bytes([bytes[p], bytes[p + 1], bytes[p + 2], bytes[p + 3]]) as usize;
                 if val_size == 0 {
                     break;
                 }
-                if val_size < 13 || p + val_size > block_end {
+                let Some(val_end) = p.checked_add(val_size).filter(|&end| end <= block_end) else {
+                    break;
+                };
+                if val_size < 13 {
                     break;
                 }
                 let pid = u32::from_le_bytes([bytes[p + 4], bytes[p + 5], bytes[p + 6], bytes[p + 7]]);
                 let vt_type = u32::from_le_bytes([bytes[p + 9], bytes[p + 10], bytes[p + 11], bytes[p + 12]]);
-                let val_data = &bytes[p + 13..p + val_size];
+                let val_data = &bytes[p + 13..val_end];
                 if vt_type == 31 && val_data.len() >= 4 {
                     // VT_LPWSTR: u32 char count + UTF-16LE
                     let char_cnt = u32::from_le_bytes([val_data[0], val_data[1], val_data[2], val_data[3]]) as usize;
                     let str_bytes = &val_data[4..];
-                    let take = char_cnt.saturating_mul(2).min(str_bytes.len());
+                    let take = char_cnt.checked_mul(2).unwrap_or(str_bytes.len()).min(str_bytes.len());
                     let s = read_utf16_le_nul(&str_bytes[..take]);
                     if !s.is_empty() && (best_name.is_none() || pid == 10 || pid == 30) {
                         best_name = Some(s);
@@ -205,7 +211,7 @@ fn extract_1sps_props(bytes: &[u8]) -> (Option<String>, Option<DateTime<Utc>>) {
                     ]);
                     best_time = filetime_to_utc(ft);
                 }
-                p += val_size;
+                p = val_end;
             }
             pos = block_end;
         } else {

@@ -149,8 +149,8 @@ impl EvtxArchive {
         let mut offset = usize::from(header_block_size);
         let mut chunk_index = 0usize;
 
-        while offset + CHUNK_SIZE <= bytes.len() {
-            let chunk = &bytes[offset..offset + CHUNK_SIZE];
+        while let Some(chunk_end) = offset.checked_add(CHUNK_SIZE).filter(|&end| end <= bytes.len()) {
+            let chunk = &bytes[offset..chunk_end];
             if chunk[0..8] == [0u8; 8] {
                 warnings.push(DiagnosticWarning {
                     severity: WarningSeverity::Info,
@@ -158,7 +158,7 @@ impl EvtxArchive {
                     source: source_label.to_string(),
                     message: format!("skipping zero-filled preallocated chunk {chunk_index} at 0x{offset:x}"),
                 });
-                offset += CHUNK_SIZE;
+                offset = chunk_end;
                 chunk_index += 1;
                 continue;
             }
@@ -245,7 +245,7 @@ impl EvtxArchive {
             let mut rec_off = CHUNK_HEADER_DATA_OFFSET;
             let mut chunk_rec_count = 0usize;
 
-            while rec_off + 28 <= scan_end {
+            while rec_off.checked_add(28).is_some_and(|end| end <= scan_end) {
                 if chunk[rec_off..rec_off + 4] == [0, 0, 0, 0] && free_space_clamped != scan_end {
                     // End of dirty/uncommitted records when scanning clamped chunk
                     break;
@@ -260,7 +260,15 @@ impl EvtxArchive {
                     ));
                 }
                 let rec_size = read_u32_le(chunk, rec_off + 4) as usize;
-                if rec_size < 28 || rec_off + rec_size > scan_end {
+                let Some(rec_end) = rec_off.checked_add(rec_size).filter(|&end| end <= scan_end) else {
+                    return Err(ForensicError::parse(
+                        source_label,
+                        format!(
+                            "invalid event record size {rec_size} at chunk {chunk_index} offset 0x{rec_off:x} (scan_end={scan_end})"
+                        ),
+                    ));
+                };
+                if rec_size < 28 {
                     return Err(ForensicError::parse(
                         source_label,
                         format!(
@@ -268,7 +276,7 @@ impl EvtxArchive {
                         ),
                     ));
                 }
-                let trailing_size = read_u32_le(chunk, rec_off + rec_size - 4) as usize;
+                let trailing_size = read_u32_le(chunk, rec_end - 4) as usize;
                 if trailing_size != rec_size {
                     return Err(ForensicError::parse(
                         source_label,
@@ -283,9 +291,9 @@ impl EvtxArchive {
                 let written_dt = filetime_to_utc(written_ft).unwrap_or(DateTime::<Utc>::UNIX_EPOCH);
 
                 let binxml_start = rec_off + 24;
-                let binxml_end = rec_off + rec_size - 4;
+                let binxml_end = rec_end - 4;
                 let xml = decode_binxml_to_xml(chunk, binxml_start, binxml_end, &mut cache)?;
-                let raw_bytes = chunk[rec_off..rec_off + rec_size].to_vec();
+                let raw_bytes = chunk[rec_off..rec_end].to_vec();
 
                 let mut record = parse_event_xml(&xml, raw_bytes, rec_id, written_dt, source_label.to_string())?;
                 if record.record_id == 0 {
@@ -293,7 +301,7 @@ impl EvtxArchive {
                 }
                 records.push(record);
                 chunk_rec_count += 1;
-                rec_off += rec_size;
+                rec_off = rec_end;
             }
 
             if rec_off != scan_end && free_space_clamped == scan_end {
@@ -320,7 +328,7 @@ impl EvtxArchive {
                 parsed_record_count: chunk_rec_count,
             });
 
-            offset += CHUNK_SIZE;
+            offset = chunk_end;
             chunk_index += 1;
         }
 
