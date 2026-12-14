@@ -9,6 +9,8 @@ pub const HBIN_START: usize = 0x1000;
 pub const MAX_KEY_DEPTH: usize = 512;
 pub const MAX_LIST_DEPTH: usize = 32;
 pub const MAX_BIG_DATA_CHUNK: usize = 16_344;
+pub const MAX_SINGLE_VALUE_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_HIVE_VALUE_BYTES: usize = 64 * 1024 * 1024;
 
 /// Computes the Windows `regf` base-block XOR-32 checksum over `0x00..0x1FC`.
 pub fn compute_regf_checksum(base_block: &[u8]) -> u32 {
@@ -277,10 +279,11 @@ fn read_big_data(
     bytes: &[u8],
     db_payload: &[u8],
     data_len: usize,
+    remaining_value_bytes: &mut usize,
     tolerant: bool,
     diagnostics: &mut Vec<String>,
 ) -> Vec<u8> {
-    if db_payload.len() < 8 || &db_payload[0..2] != b"db" {
+    if db_payload.len() < 8 || &db_payload[0..2] != b"db" || *remaining_value_bytes == 0 {
         return Vec::new();
     }
     let seg_count = usize::from(read_u16_le(db_payload, 0x02).unwrap_or(0));
@@ -296,8 +299,12 @@ fn read_big_data(
         ));
     }
 
-    let capped_len = data_len.min(bytes.len());
-    let mut out = Vec::with_capacity(capped_len.min(MAX_BIG_DATA_CHUNK * count.max(1)));
+    let capped_len = data_len
+        .min(bytes.len())
+        .min(MAX_SINGLE_VALUE_BYTES)
+        .min(*remaining_value_bytes);
+    let mut out = Vec::with_capacity(capped_len.min(64 * 1024));
+    let mut seen_segs = HashSet::new();
     for idx in 0..count {
         if out.len() >= capped_len {
             break;
@@ -305,6 +312,10 @@ fn read_big_data(
         let Some(seg_off) = read_u32_le(list_cell.payload, idx * 4) else {
             break;
         };
+        if !seen_segs.insert(seg_off) {
+            diagnostics.push(format!("duplicate db segment offset 0x{seg_off:08x} skipped"));
+            continue;
+        }
         let Some(seg_cell) = read_cell_at(bytes, seg_off, tolerant, diagnostics) else {
             break;
         };
@@ -312,6 +323,7 @@ fn read_big_data(
         let take = remaining.min(seg_cell.payload.len()).min(MAX_BIG_DATA_CHUNK);
         out.extend_from_slice(&seg_cell.payload[..take]);
     }
+    *remaining_value_bytes = remaining_value_bytes.saturating_sub(out.len());
     out
 }
 
@@ -319,6 +331,7 @@ fn parse_vk_cell(
     bytes: &[u8],
     vk_offset: u32,
     is_deleted: bool,
+    remaining_value_bytes: &mut usize,
     tolerant: bool,
     diagnostics: &mut Vec<String>,
 ) -> Option<RegValue> {
@@ -356,16 +369,17 @@ fn parse_vk_cell(
     let is_inline = (raw_data_length & 0x8000_0000) != 0;
     let data_len = (raw_data_length & 0x7FFF_FFFF) as usize;
 
-    let raw_bytes = if is_inline {
+    let raw_bytes = if *remaining_value_bytes == 0 || data_len == 0 {
+        Vec::new()
+    } else if is_inline {
         if data_len > 4 {
             diagnostics.push(format!(
                 "inline vk at 0x{vk_offset:08x} claims data_len={data_len} (>4); clamping to 4"
             ));
         }
-        let len = data_len.min(4);
+        let len = data_len.min(4).min(*remaining_value_bytes);
+        *remaining_value_bytes -= len;
         payload[0x08..0x08 + len].to_vec()
-    } else if data_len == 0 {
-        Vec::new()
     } else if data_len > bytes.len() {
         diagnostics.push(format!(
             "vk at 0x{vk_offset:08x} claims data_len={data_len} > hive size ({}); skipping payload",
@@ -374,7 +388,14 @@ fn parse_vk_cell(
         Vec::new()
     } else if let Some(data_cell) = read_cell_at(bytes, data_offset, tolerant, diagnostics) {
         if data_len > MAX_BIG_DATA_CHUNK && data_cell.payload.len() >= 8 && data_cell.payload.starts_with(b"db") {
-            read_big_data(bytes, data_cell.payload, data_len, tolerant, diagnostics)
+            read_big_data(
+                bytes,
+                data_cell.payload,
+                data_len,
+                remaining_value_bytes,
+                tolerant,
+                diagnostics,
+            )
         } else {
             if data_cell.payload.len() < data_len {
                 diagnostics.push(format!(
@@ -382,7 +403,11 @@ fn parse_vk_cell(
                     data_cell.payload.len()
                 ));
             }
-            let take = data_len.min(data_cell.payload.len());
+            let take = data_len
+                .min(data_cell.payload.len())
+                .min(MAX_SINGLE_VALUE_BYTES)
+                .min(*remaining_value_bytes);
+            *remaining_value_bytes -= take;
             data_cell.payload[..take].to_vec()
         }
     } else {
@@ -404,6 +429,7 @@ fn read_value_list(
     bytes: &[u8],
     nk: &ParsedNk,
     is_deleted: bool,
+    remaining_value_bytes: &mut usize,
     tolerant: bool,
     diagnostics: &mut Vec<String>,
 ) -> Vec<RegValue> {
@@ -422,12 +448,23 @@ fn read_value_list(
         ));
     }
 
-    let mut values = Vec::with_capacity(count);
+    let mut values = Vec::with_capacity(count.min(1024));
+    let mut seen_vk = HashSet::new();
     for idx in 0..count {
-        if let Some(vk_off) = read_u32_le(list_cell.payload, idx * 4)
-            && let Some(val) = parse_vk_cell(bytes, vk_off, is_deleted, tolerant, diagnostics)
-        {
-            values.push(val);
+        if *remaining_value_bytes == 0 {
+            diagnostics.push(format!(
+                "hive decoded value byte budget ({MAX_HIVE_VALUE_BYTES}) exhausted; stopping value list at 0x{:08x}",
+                nk.value_list_offset
+            ));
+            break;
+        }
+        if let Some(vk_off) = read_u32_le(list_cell.payload, idx * 4) {
+            if !seen_vk.insert(vk_off) {
+                continue;
+            }
+            if let Some(val) = parse_vk_cell(bytes, vk_off, is_deleted, remaining_value_bytes, tolerant, diagnostics) {
+                values.push(val);
+            }
         }
     }
     values
@@ -525,6 +562,7 @@ struct TraverseCtx<'a> {
     visited_keys: HashSet<u32>,
     visited_lists: HashSet<u32>,
     active_paths: HashMap<u32, String>,
+    remaining_value_bytes: usize,
     diagnostics: Vec<String>,
 }
 
@@ -550,7 +588,14 @@ impl<'a> TraverseCtx<'a> {
         };
         self.active_paths.insert(rel_offset, path.clone());
 
-        let values = read_value_list(self.bytes, &nk, false, self.tolerant, &mut self.diagnostics);
+        let values = read_value_list(
+            self.bytes,
+            &nk,
+            false,
+            &mut self.remaining_value_bytes,
+            self.tolerant,
+            &mut self.diagnostics,
+        );
 
         let mut child_offsets = Vec::new();
         if nk.subkey_count > 0 && nk.subkeys_list_offset != u32::MAX {
@@ -598,6 +643,7 @@ fn try_carve_nk(
     payload: &[u8],
     rel_offset: u32,
     reason: &str,
+    remaining_value_bytes: &mut usize,
     diagnostics: &mut Vec<String>,
 ) -> Option<(ParsedNk, Vec<RegValue>, String)> {
     if payload.len() < 0x4C || &payload[0..2] != b"nk" {
@@ -625,7 +671,7 @@ fn try_carve_nk(
 
     let values = if nk.value_count > 0 && nk.value_list_offset != u32::MAX {
         let mut val_diag = Vec::new();
-        let vals = read_value_list(bytes, &nk, true, true, &mut val_diag);
+        let vals = read_value_list(bytes, &nk, true, remaining_value_bytes, true, &mut val_diag);
         diagnostics.extend(val_diag);
         vals
     } else {
@@ -640,6 +686,7 @@ fn carve_hbin_cells(
     header: &RegfHeader,
     reachable_nk_offsets: &HashSet<u32>,
     active_paths: &HashMap<u32, String>,
+    remaining_value_bytes: &mut usize,
     tolerant: bool,
     diagnostics: &mut Vec<String>,
 ) -> Vec<RecoveredKey> {
@@ -724,8 +771,14 @@ fn carve_hbin_cells(
                         let sub_rel = rel_offset.saturating_add(inner as u32);
                         if !reachable_nk_offsets.contains(&sub_rel)
                             && seen_offsets.insert(sub_rel)
-                            && let Some((nk, values, reason)) =
-                                try_carve_nk(bytes, &payload[inner..], sub_rel, "unallocated_nk", diagnostics)
+                            && let Some((nk, values, reason)) = try_carve_nk(
+                                bytes,
+                                &payload[inner..],
+                                sub_rel,
+                                "unallocated_nk",
+                                remaining_value_bytes,
+                                diagnostics,
+                            )
                         {
                             let raw_name_len = usize::from(read_u16_le(&payload[inner..], 0x48).unwrap_or(0));
                             let advance = (0x4C + raw_name_len + 7) & !7;
@@ -744,8 +797,14 @@ fn carve_hbin_cells(
             } else if payload.starts_with(b"nk")
                 && !reachable_nk_offsets.contains(&rel_offset)
                 && seen_offsets.insert(rel_offset)
-                && let Some((nk, values, reason)) =
-                    try_carve_nk(bytes, payload, rel_offset, "orphaned_allocated_nk", diagnostics)
+                && let Some((nk, values, reason)) = try_carve_nk(
+                    bytes,
+                    payload,
+                    rel_offset,
+                    "orphaned_allocated_nk",
+                    remaining_value_bytes,
+                    diagnostics,
+                )
             {
                 raw_found.push(RawRecovered {
                     nk,
@@ -829,6 +888,7 @@ pub(crate) fn parse_regf_bytes(bytes: &[u8], tolerant: bool) -> Result<RegfHive,
         visited_keys: HashSet::new(),
         visited_lists: HashSet::new(),
         active_paths: HashMap::new(),
+        remaining_value_bytes: MAX_HIVE_VALUE_BYTES,
         diagnostics,
     };
 
@@ -859,6 +919,7 @@ pub(crate) fn parse_regf_bytes(bytes: &[u8], tolerant: bool) -> Result<RegfHive,
         &header,
         &ctx.visited_keys,
         &ctx.active_paths,
+        &mut ctx.remaining_value_bytes,
         tolerant,
         &mut ctx.diagnostics,
     );
@@ -870,4 +931,96 @@ pub(crate) fn parse_regf_bytes(bytes: &[u8], tolerant: bool) -> Result<RegfHive,
         recovered,
         diagnostics: ctx.diagnostics,
     })
+}
+
+#[cfg(test)]
+mod oom_guard_tests {
+    use super::*;
+
+    fn alloc_cell(bins: &mut Vec<u8>, payload: &[u8]) -> u32 {
+        let off = bins.len() as u32;
+        let raw_len = (4 + payload.len()).div_ceil(8) * 8;
+        let neg_size = -(raw_len as i32);
+        bins.extend_from_slice(&neg_size.to_le_bytes());
+        bins.extend_from_slice(payload);
+        bins.resize(off as usize + raw_len, 0);
+        off
+    }
+
+    #[test]
+    fn duplicate_vk_and_aliased_db_segments_are_deduplicated_and_bounded() {
+        let mut bins = vec![0u8; 32];
+        let seg_off = alloc_cell(&mut bins, &vec![0x55u8; 16_344]);
+        let mut seg_list = Vec::with_capacity(500 * 4);
+        for _ in 0..500 {
+            seg_list.extend_from_slice(&seg_off.to_le_bytes());
+        }
+        let seg_list_off = alloc_cell(&mut bins, &seg_list);
+        let mut db = Vec::new();
+        db.extend_from_slice(b"db");
+        db.extend_from_slice(&500u16.to_le_bytes());
+        db.extend_from_slice(&seg_list_off.to_le_bytes());
+        let db_off = alloc_cell(&mut bins, &db);
+
+        let vname = b"AliasedBig";
+        let mut vk = vec![0u8; 0x14 + vname.len()];
+        vk[0..2].copy_from_slice(b"vk");
+        vk[0x02..0x04].copy_from_slice(&(vname.len() as u16).to_le_bytes());
+        // Declare 20 KiB (> MAX_BIG_DATA_CHUNK and <= hive size) so read_big_data runs
+        vk[0x04..0x08].copy_from_slice(&(20_000u32).to_le_bytes());
+        vk[0x08..0x0C].copy_from_slice(&db_off.to_le_bytes());
+        vk[0x0C..0x10].copy_from_slice(&3u32.to_le_bytes()); // REG_BINARY
+        vk[0x10..0x12].copy_from_slice(&VALUE_COMP_NAME.to_le_bytes());
+        vk[0x14..].copy_from_slice(vname);
+        let vk_off = alloc_cell(&mut bins, &vk);
+
+        // Value list repeats the same vk_off 200 times
+        let mut vlist = Vec::with_capacity(200 * 4);
+        for _ in 0..200 {
+            vlist.extend_from_slice(&vk_off.to_le_bytes());
+        }
+        let vlist_off = alloc_cell(&mut bins, &vlist);
+
+        let kname = b"ROOT";
+        let mut nk = vec![0u8; 0x4C + kname.len()];
+        nk[0..2].copy_from_slice(b"nk");
+        nk[0x02..0x04].copy_from_slice(&KEY_COMP_NAME.to_le_bytes());
+        nk[0x10..0x14].copy_from_slice(&u32::MAX.to_le_bytes());
+        nk[0x1C..0x20].copy_from_slice(&u32::MAX.to_le_bytes());
+        nk[0x24..0x28].copy_from_slice(&200u32.to_le_bytes());
+        nk[0x28..0x2C].copy_from_slice(&vlist_off.to_le_bytes());
+        nk[0x48..0x4A].copy_from_slice(&(kname.len() as u16).to_le_bytes());
+        nk[0x4C..].copy_from_slice(kname);
+        let root_off = alloc_cell(&mut bins, &nk);
+
+        let padded_len = bins.len().div_ceil(4096) * 4096;
+        bins.resize(padded_len, 0);
+        bins[0..4].copy_from_slice(b"hbin");
+        bins[4..8].copy_from_slice(&0u32.to_le_bytes());
+        bins[8..12].copy_from_slice(&(padded_len as u32).to_le_bytes());
+
+        let mut header = vec![0u8; HBIN_START];
+        header[0..4].copy_from_slice(b"regf");
+        header[4..8].copy_from_slice(&1u32.to_le_bytes());
+        header[8..12].copy_from_slice(&1u32.to_le_bytes());
+        header[20..24].copy_from_slice(&1u32.to_le_bytes());
+        header[24..28].copy_from_slice(&5u32.to_le_bytes());
+        header[0x24..0x28].copy_from_slice(&root_off.to_le_bytes());
+        header[0x28..0x2C].copy_from_slice(&(padded_len as u32).to_le_bytes());
+        let csum = compute_regf_checksum(&header);
+        header[0x1FC..0x200].copy_from_slice(&csum.to_le_bytes());
+
+        let mut raw = Vec::with_capacity(HBIN_START + bins.len());
+        raw.extend_from_slice(&header);
+        raw.extend_from_slice(&bins);
+
+        let hive = parse_regf_bytes(&raw, true).unwrap();
+        let root = &hive.nodes[hive.root_idx.unwrap()];
+        assert_eq!(root.values.len(), 1, "duplicate vk offsets must be deduplicated");
+        assert_eq!(
+            root.values[0].raw_bytes.len(),
+            16_344,
+            "aliased db segments must only be read once"
+        );
+    }
 }
