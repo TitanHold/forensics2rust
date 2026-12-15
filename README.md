@@ -15,6 +15,16 @@ Ready-to-submit **WinGet** & **Linux Homebrew** manifests live in [`packaging/`]
 
 > **Platform Support:** Windows (`x86_64`) and Linux (`x86_64`). macOS is currently not supported for the time being.
 
+<!-- GUAP-ALPHA-START -->
+## v1 Alpha Pre-Release & Screenshots
+
+- **Initial v1 Alpha Release (`2026.12.15-ff37`)**: [Forensics2Rust v1 Alpha (2026.12.15-ff37)](https://github.com/TitanHold/forensics2rust/releases/tag/2026.12.15-ff37) *(Windows `x86_64` static CRT + Linux `x86_64`; clean-OS Windows Sandbox verified in `gate-20261215092540`)*.
+
+| Native Win32 (`forensics2rust-win32.exe`) | Cross-Platform Iced 0.14 (`forensics2rust-iced`) |
+| :---: | :---: |
+| ![forensics2rust Win32 GUI](docs/screenshots/forensics2rust-win32.png) | ![forensics2rust Iced GUI](docs/screenshots/forensics2rust-iced.png) |
+<!-- GUAP-ALPHA-END -->
+
 **`forensics2rust`** is a 100% pure-Rust, **strictly read-only 45-tool Windows Digital Forensics and Incident Response (DFIR) suite** built on [`guap-kit`](https://github.com/TitanHold/guap-kit). It unifies EVTX Event Log parsing, live and offline Registry hive (`regf`/`hbin`) analysis, ESE `SRUDB.dat` telemetry, execution/shell/USB/VSS artifacts, Minidump (`MDMP`) / WER crash triage, and Windows Update/Defender/SecurityCenter2 posture in four cohesive interfaces:
 1. **`forensics2rust-win32`** (**WinSafe `0.0.29`**) — Native zero-GPU Win32 virtual list console (`LVS_OWNERDATA`, ComCtl v6, Per-Monitor DPI v2) safe over RDP and elevated DFIR triage sessions.
 2. **`forensics2rust-iced`** (**Iced `0.14`**) — Cross-platform retained-mode GUI (`wgpu` + `tiny-skia` CPU fallback) for offline artifact triage on Windows and Linux.
