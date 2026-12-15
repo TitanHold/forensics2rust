@@ -11,11 +11,13 @@ Part of the **GUAP** Ecosystem (`guap.ca`) • [**Project Hub & Web Documentatio
 > [!WARNING]
 > **Status: Alpha — Active Development, Not Ready for Public Use** — Beta builds are planned for Q1 2027.
 
-Ready-to-submit **WinGet** & **Homebrew** manifests live in [`packaging/`](packaging/README.md).
+Ready-to-submit **WinGet** & **Linux Homebrew** manifests live in [`packaging/`](packaging/README.md).
+
+> **Platform Support:** Windows (`x86_64`) and Linux (`x86_64`). macOS is currently not supported for the time being.
 
 **`forensics2rust`** is a 100% pure-Rust, **strictly read-only 45-tool Windows Digital Forensics and Incident Response (DFIR) suite** built on [`guap-kit`](https://github.com/TitanHold/guap-kit). It unifies EVTX Event Log parsing, live and offline Registry hive (`regf`/`hbin`) analysis, ESE `SRUDB.dat` telemetry, execution/shell/USB/VSS artifacts, Minidump (`MDMP`) / WER crash triage, and Windows Update/Defender/SecurityCenter2 posture in four cohesive interfaces:
 1. **`forensics2rust-win32`** (**WinSafe `0.0.29`**) — Native zero-GPU Win32 virtual list console (`LVS_OWNERDATA`, ComCtl v6, Per-Monitor DPI v2) safe over RDP and elevated DFIR triage sessions.
-2. **`forensics2rust-iced`** (**Iced `0.14`**) — Cross-platform retained-mode GUI (`wgpu` + `tiny-skia` CPU fallback) for offline artifact triage on Windows, Linux, and macOS.
+2. **`forensics2rust-iced`** (**Iced `0.14`**) — Cross-platform retained-mode GUI (`wgpu` + `tiny-skia` CPU fallback) for offline artifact triage on Windows and Linux.
 3. **`forensics2rust`** — Unified `clap` CLI exposing all 45 read-only subcommands, `GuapQuery` filtering (`--filter` / `--query`), `diff`, multi-table `export` bundles, and `diag`.
 4. **`forensics2rust-mcp`** — Strictly read-only JSON-RPC 2.0 (`2024-11-05`) `stdio` MCP server exposing all 45 `TableProvider` tools (`readOnlyHint: true`, `destructiveHint: false`), enforcing pre-execution JSON Schema validation (`-32602` after `-32003` policy checks; dynamic `srum.db` columns and union `query`/`sort` schemas) and advertising `capabilities.experimental.guapRollback = true` while permanently failing `guap/rollback` closed with `-32003` under `ReadOnlyOnly` posture.
 

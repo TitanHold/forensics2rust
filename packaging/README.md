@@ -18,7 +18,7 @@ wingetcreate submit .\packaging\winget\manifests\t\TitanHold\forensics2rust\0.1.
 
 Installed portable command aliases: `forensics2rust`, `forensics2rust-win32`, `forensics2rust-iced`.
 
-## 2. Homebrew (`macOS` & `Linux`)
+## 2. Homebrew (`Linux`; macOS is currently not supported for the time being)
 
 Copy `packaging/homebrew/forensics2rust.rb` into `Formula/forensics2rust.rb` of a tap repository (e.g., `TitanHold/homebrew-tap`):
 
