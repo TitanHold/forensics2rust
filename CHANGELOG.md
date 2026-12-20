@@ -8,6 +8,7 @@ and releases follow **GUAP Policy G10** (`YYYY.MM.DD-<h4>` Git tags; Cargo SemVe
 ## [Unreleased]
 
 ### Added & Changed
+- **MSRV Alignment (`1.92`)**: Aligned declared `rust-version` and current docs from `1.89` to `1.92` to match resolved `rfd 0.18.0` (`rust-version = "1.92"`).
 - **MCP Schema Validation Parity & `guap-kit` Sync**: Updated `forensics2rust-mcp` schemas for `guap-mcp` pre-execution JSON Schema validation (`-32003` policy precedence ahead of `-32602` invalid-params) — allowing dynamic `srum.db` table columns, union `query` (`["string", "object"]`) and `sort` (`["string", "array"]`) schemas, and `capabilities.experimental.guapRollback = true` (which fails closed with `-32003` under permanent `PolicyMode::ReadOnlyOnly` posture) — and synced `.guap-kit-rev` to `91a7b13f8ed1`.
 - **Crash Test Stabilization (`d6bfd3f`)**: Sequentialized 8 GiB sparse minidump peek tests in `forensics2rust-crash` to avoid concurrent 24 GiB NTFS temporary file spikes during parallel workspace test runs.
 - **Automated Security Scanning & Policy G10 Releases**: Added `.github/workflows/codeql.yml` (CodeQL static analysis for Rust and GitHub Actions), enforced `cargo-deny` (`advisories bans licenses sources`), and aligned `.github/workflows/release.yml` to Policy G10 (`YYYY.MM.DD-<h4>`) tags with protected `release-approval` environments.
