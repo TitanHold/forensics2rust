@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use chrono::{DateTime, Utc};
 use forensics2rust_core::{DiagnosticWarning, ForensicError, WarningSeverity, read_utf16_le_nul};
 use serde::{Deserialize, Serialize};
@@ -10,6 +12,12 @@ pub const MDMP_SIGNATURE: u32 = 0x504D_444D;
 pub const MINIDUMP_VERSION: u32 = 0x0000_A793;
 /// `VS_FIXEDFILEINFO.dwSignature`.
 pub const VS_FFI_SIGNATURE: u32 = 0xFEEF_04BD;
+/// Upper bound on a single `MINIDUMP_STRING` byte length (64 KiB; exceeds Windows 32,767-char max path).
+const MAX_MINIDUMP_STRING_BYTES: usize = 65_536;
+/// Upper bound on cumulative decoded `MINIDUMP_STRING` bytes per dump to prevent aliased-RVA OOM amplification.
+const MAX_MINIDUMP_TOTAL_STRING_BYTES: usize = 16 * 1024 * 1024;
+/// Upper bound on cumulative decoded comment stream bytes per dump.
+const MAX_MINIDUMP_COMMENT_BYTES: usize = 1024 * 1024;
 
 /// `MINIDUMP_STREAM_TYPE` numeric IDs verified against `windows-0.62.2`.
 pub mod stream_type {
@@ -236,10 +244,16 @@ fn read_u64_at(data: &[u8], off: usize, ctx: &str) -> Result<u64, ForensicError>
     Ok(u64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]))
 }
 
-/// Reads a `MINIDUMP_STRING` (`u32` byte length + UTF-16LE bytes) with overflow checks.
-fn read_minidump_string(data: &[u8], rva: u32) -> Result<String, ForensicError> {
+/// Reads a `MINIDUMP_STRING` (`u32` byte length + UTF-16LE bytes) with overflow and OOM-amplification checks.
+fn read_minidump_string(data: &[u8], rva: u32, remaining_string_bytes: &mut usize) -> Result<String, ForensicError> {
     let start = rva as usize;
     let len_bytes = read_u32_at(data, start, "MINIDUMP_STRING")? as usize;
+    if len_bytes > MAX_MINIDUMP_STRING_BYTES {
+        return Err(ForensicError::parse(
+            "MINIDUMP_STRING",
+            format!("string at RVA 0x{rva:x} length {len_bytes} exceeds safety limit {MAX_MINIDUMP_STRING_BYTES}"),
+        ));
+    }
     let str_start = start
         .checked_add(4)
         .ok_or_else(|| ForensicError::parse("MINIDUMP_STRING", "offset overflow"))?;
@@ -255,6 +269,13 @@ fn read_minidump_string(data: &[u8], rva: u32) -> Result<String, ForensicError> 
             ),
         ));
     }
+    if len_bytes > *remaining_string_bytes {
+        return Err(ForensicError::parse(
+            "MINIDUMP_STRING",
+            format!("decoded MINIDUMP_STRING byte budget ({MAX_MINIDUMP_TOTAL_STRING_BYTES}) exceeded"),
+        ));
+    }
+    *remaining_string_bytes -= len_bytes;
     Ok(read_utf16_le_nul(&data[str_start..str_end]))
 }
 
@@ -402,6 +423,8 @@ impl MinidumpFile {
 
         let mut warnings = Vec::new();
         let mut system_info: Option<MinidumpSystemInfo> = None;
+        let mut remaining_string_bytes = MAX_MINIDUMP_TOTAL_STRING_BYTES;
+        let mut remaining_comment_bytes = MAX_MINIDUMP_COMMENT_BYTES;
 
         // First pass: parse SystemInfoStream (7) so CPU architecture is known for CONTEXT decoding.
         for entry in &directory {
@@ -418,7 +441,7 @@ impl MinidumpFile {
                 let arch = ProcessorArch::from_raw(u16::from_le_bytes([slice[0], slice[1]]));
                 let csd_rva = read_u32_at(slice, 0x18, "SystemInfoStream")?;
                 let csd_version = if csd_rva != 0 {
-                    read_minidump_string(&data, csd_rva)?
+                    read_minidump_string(&data, csd_rva, &mut remaining_string_bytes)?
                 } else {
                     String::new()
                 };
@@ -452,8 +475,29 @@ impl MinidumpFile {
         let mut misc_info: Option<MinidumpMiscInfo> = None;
         let mut comments: Vec<String> = Vec::new();
 
+        let mut seen_singleton_streams: HashSet<u32> = HashSet::new();
+
         for entry in &directory {
             if entry.stream_type == stream_type::UNUSED || entry.data_size == 0 {
+                continue;
+            }
+            if matches!(
+                entry.stream_type,
+                stream_type::EXCEPTION
+                    | stream_type::MODULE_LIST
+                    | stream_type::THREAD_LIST
+                    | stream_type::MEMORY_LIST
+                    | stream_type::MEMORY64_LIST
+                    | stream_type::UNLOADED_MODULE_LIST
+                    | stream_type::MISC_INFO
+            ) && !seen_singleton_streams.insert(entry.stream_type)
+            {
+                warnings.push(DiagnosticWarning {
+                    severity: WarningSeverity::Warn,
+                    tool_id: "crash.mdmp".to_string(),
+                    source: "MINIDUMP_DIRECTORY".to_string(),
+                    message: format!("duplicate singleton stream type {} ignored", entry.stream_type),
+                });
                 continue;
             }
             let s = entry.rva as usize;
@@ -543,7 +587,7 @@ impl MinidumpFile {
                         let time_date_stamp = read_u32_at(m, 0x10, "MINIDUMP_MODULE")?;
                         let module_name_rva = read_u32_at(m, 0x14, "MINIDUMP_MODULE")?;
                         let full_path = if module_name_rva != 0 {
-                            read_minidump_string(&data, module_name_rva)?
+                            read_minidump_string(&data, module_name_rva, &mut remaining_string_bytes)?
                         } else {
                             String::new()
                         };
@@ -750,7 +794,7 @@ impl MinidumpFile {
                         let time_date_stamp = read_u32_at(u, 0x10, "MINIDUMP_UNLOADED_MODULE")?;
                         let name_rva = read_u32_at(u, 0x14, "MINIDUMP_UNLOADED_MODULE")?;
                         let full_path = if name_rva != 0 {
-                            read_minidump_string(&data, name_rva)?
+                            read_minidump_string(&data, name_rva, &mut remaining_string_bytes)?
                         } else {
                             String::new()
                         };
@@ -809,15 +853,19 @@ impl MinidumpFile {
                         });
                     }
                 }
-                stream_type::COMMENT_A => {
-                    let nul = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
-                    let s = String::from_utf8_lossy(&slice[..nul]).into_owned();
+                stream_type::COMMENT_A if remaining_comment_bytes > 0 => {
+                    let bounded = &slice[..slice.len().min(remaining_comment_bytes)];
+                    let nul = bounded.iter().position(|&b| b == 0).unwrap_or(bounded.len());
+                    let s = String::from_utf8_lossy(&bounded[..nul]).into_owned();
+                    remaining_comment_bytes = remaining_comment_bytes.saturating_sub(s.len());
                     if !s.is_empty() {
                         comments.push(s);
                     }
                 }
-                stream_type::COMMENT_W => {
-                    let s = read_utf16_le_nul(slice);
+                stream_type::COMMENT_W if remaining_comment_bytes > 0 => {
+                    let bounded = &slice[..slice.len().min(remaining_comment_bytes)];
+                    let s = read_utf16_le_nul(bounded);
+                    remaining_comment_bytes = remaining_comment_bytes.saturating_sub(s.len());
                     if !s.is_empty() {
                         comments.push(s);
                     }

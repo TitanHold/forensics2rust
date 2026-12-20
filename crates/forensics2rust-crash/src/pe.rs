@@ -73,8 +73,9 @@ fn read_i32(data: &[u8], off: usize) -> Result<i32, ForensicError> {
 
 fn read_cstr(data: &[u8], off: usize) -> Option<String> {
     let tail = data.get(off..)?;
-    let nul = tail.iter().position(|&b| b == 0).unwrap_or(tail.len().min(512));
-    Some(String::from_utf8_lossy(&tail[..nul]).into_owned())
+    let bounded = &tail[..tail.len().min(512)];
+    let nul = bounded.iter().position(|&b| b == 0).unwrap_or(bounded.len());
+    Some(String::from_utf8_lossy(&bounded[..nul]).into_owned())
 }
 
 fn rva_to_offset(rva: u32, size_of_headers: u32, sections: &[PeSection]) -> Option<usize> {
@@ -236,7 +237,7 @@ impl PeImageExports {
 
         let safe_names = num_names.min(65_536);
         let export_end_rva = export_rva.saturating_add(export_size);
-        let mut exports = Vec::with_capacity(safe_names);
+        let mut exports = Vec::with_capacity(safe_names.min(1024));
 
         for i in 0..safe_names {
             let Some(name_rva_pos) = i.checked_mul(4).and_then(|d| names_off.checked_add(d)) else {

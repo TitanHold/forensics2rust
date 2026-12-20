@@ -366,6 +366,16 @@ fn parse_vk_cell(
         decode_regf_name(&payload[0x14..name_end], (flags & VALUE_COMP_NAME) != 0)
     };
 
+    let name_cost = name.len().max(1);
+    if name_cost > *remaining_value_bytes {
+        *remaining_value_bytes = 0;
+        diagnostics.push(format!(
+            "hive decoded value byte budget ({MAX_HIVE_VALUE_BYTES}) exhausted at vk 0x{vk_offset:08x}"
+        ));
+        return None;
+    }
+    *remaining_value_bytes -= name_cost;
+
     let is_inline = (raw_data_length & 0x8000_0000) != 0;
     let data_len = (raw_data_length & 0x7FFF_FFFF) as usize;
 
@@ -1022,5 +1032,36 @@ mod oom_guard_tests {
             16_344,
             "aliased db segments must only be read once"
         );
+    }
+
+    #[test]
+    fn zero_data_large_name_vk_cells_consume_hive_value_budget() {
+        let mut bins = vec![0u8; 32];
+        let vname = vec![b'N'; 1024];
+        let mut vk = vec![0u8; 0x14 + vname.len()];
+        vk[0..2].copy_from_slice(b"vk");
+        vk[0x02..0x04].copy_from_slice(&(vname.len() as u16).to_le_bytes());
+        vk[0x04..0x08].copy_from_slice(&0u32.to_le_bytes()); // data_len == 0
+        vk[0x08..0x0C].copy_from_slice(&u32::MAX.to_le_bytes());
+        vk[0x0C..0x10].copy_from_slice(&1u32.to_le_bytes()); // REG_SZ
+        vk[0x10..0x12].copy_from_slice(&VALUE_COMP_NAME.to_le_bytes());
+        vk[0x14..].copy_from_slice(&vname);
+        let vk_off = alloc_cell(&mut bins, &vk);
+
+        let padded_len = bins.len().div_ceil(4096) * 4096;
+        bins.resize(padded_len, 0);
+        let mut raw = vec![0u8; HBIN_START];
+        raw.extend_from_slice(&bins);
+
+        let mut remaining = 1500usize;
+        let mut diag = Vec::new();
+        // First parse consumes 1024 bytes from budget (476 remaining)
+        let first = parse_vk_cell(&raw, vk_off, false, &mut remaining, true, &mut diag);
+        assert!(first.is_some());
+        assert_eq!(remaining, 1500 - 1024);
+        // Second parse exceeds remaining budget and must be rejected
+        let second = parse_vk_cell(&raw, vk_off, false, &mut remaining, true, &mut diag);
+        assert!(second.is_none());
+        assert_eq!(remaining, 0);
     }
 }
