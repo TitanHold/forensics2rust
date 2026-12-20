@@ -17,6 +17,13 @@ use regex::Regex;
 use crate::discovery::{extract_build_version, extract_kb_articles};
 use crate::store_db::FullUpdateRecord;
 
+/// Maximum decompressed bytes read from a single `.gz` CBS log stream (256 MiB).
+const MAX_CBS_DECOMPRESSED_BYTES: u64 = 256 * 1024 * 1024;
+/// Maximum buffered bytes for a single CBS log line (1 MiB) before truncating the line.
+const MAX_CBS_LINE_BYTES: usize = 1024 * 1024;
+/// Maximum buffered UTF-16 code units for a single CBS log line (512K units / 1 MiB).
+const MAX_CBS_LINE_UNITS: usize = 512 * 1024;
+
 static CBS_LINE_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}),\s+([A-Za-z]+)\s+([A-Za-z0-9_.-]+)\s+(.*)$")
         .expect("valid CBS log line regex")
@@ -43,7 +50,7 @@ pub fn parse_cbs_log_path(path: &Path) -> Result<(Vec<FullUpdateRecord>, Vec<Dia
     let file = File::open(path).map_err(|e| ForensicError::io_classified(source_label.clone(), e))?;
 
     if n >= 2 && head[0] == 0x1F && head[1] == 0x8B {
-        let gz = GzDecoder::new(BufReader::new(file));
+        let gz = GzDecoder::new(BufReader::new(file)).take(MAX_CBS_DECOMPRESSED_BYTES);
         return parse_cbs_log_stream(BufReader::new(gz), &source_label, false);
     }
     if n >= 2 && head[0] == 0xFF && head[1] == 0xFE {
@@ -59,7 +66,7 @@ pub fn parse_cbs_log_bytes(
     source_label: &str,
 ) -> Result<(Vec<FullUpdateRecord>, Vec<DiagnosticWarning>), ForensicError> {
     if bytes.starts_with(&[0x1F, 0x8B]) {
-        let gz = GzDecoder::new(Cursor::new(bytes));
+        let gz = GzDecoder::new(Cursor::new(bytes)).take(MAX_CBS_DECOMPRESSED_BYTES);
         return parse_cbs_log_stream(BufReader::new(gz), source_label, false);
     }
     if bytes.starts_with(&[0xFF, 0xFE]) {
@@ -102,7 +109,7 @@ fn parse_cbs_utf16le_stream<R: Read>(
                 let trimmed = line.trim_start_matches('\u{FEFF}').trim_end_matches(['\r', '\n']);
                 state.process_line(trimmed);
                 line_units.clear();
-            } else {
+            } else if line_units.len() < MAX_CBS_LINE_UNITS {
                 line_units.push(unit);
             }
         }
@@ -125,6 +132,35 @@ pub fn parse_cbs_log_reader<R: BufRead>(
     parse_cbs_log_stream(reader, source_label, true)
 }
 
+fn read_line_bounded<R: BufRead>(reader: &mut R, buf: &mut Vec<u8>, max_bytes: usize) -> std::io::Result<usize> {
+    buf.clear();
+    let mut total = 0usize;
+    loop {
+        let available = match reader.fill_buf() {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if available.is_empty() {
+            return Ok(total);
+        }
+        let (done, consume_len) = match available.iter().position(|&b| b == b'\n') {
+            Some(nl) => (true, nl + 1),
+            None => (false, available.len()),
+        };
+        let remaining_cap = max_bytes.saturating_sub(buf.len());
+        let copy_len = consume_len.min(remaining_cap);
+        if copy_len > 0 {
+            buf.extend_from_slice(&available[..copy_len]);
+        }
+        reader.consume(consume_len);
+        total = total.saturating_add(consume_len);
+        if done {
+            return Ok(total);
+        }
+    }
+}
+
 fn parse_cbs_log_stream<R: BufRead>(
     mut reader: R,
     source_label: &str,
@@ -135,9 +171,7 @@ fn parse_cbs_log_stream<R: BufRead>(
     let mut state = CbsParseState::new(source_label);
 
     loop {
-        buf.clear();
-        let bytes_read = reader
-            .read_until(b'\n', &mut buf)
+        let bytes_read = read_line_bounded(&mut reader, &mut buf, MAX_CBS_LINE_BYTES)
             .map_err(|e| ForensicError::io_classified(source_label, e))?;
         if bytes_read == 0 {
             break;

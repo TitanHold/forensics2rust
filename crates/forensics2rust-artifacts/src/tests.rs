@@ -1141,3 +1141,83 @@ fn prefetch_lnk_pidl_and_jumplist_handle_overflowing_32bit_offsets_cleanly() {
         Err(ForensicError::Parse { .. })
     ));
 }
+
+#[test]
+fn cfbf_rejects_duplicate_fat_sids_and_handles_exact_fat_chain_length() {
+    use crate::parsers::cfbf::{CFBF_MAGIC, CfbfFile};
+
+    // 1. Duplicate FAT sector IDs in header DIFAT must be rejected (blocks DIFAT->FAT OOM amplification)
+    let mut dup_cfbf = vec![0u8; 512 * 3];
+    dup_cfbf[0..8].copy_from_slice(&CFBF_MAGIC);
+    dup_cfbf[0x1C..0x1E].copy_from_slice(&0xFFFEu16.to_le_bytes());
+    dup_cfbf[0x1E..0x20].copy_from_slice(&9u16.to_le_bytes()); // 512-byte sectors
+    dup_cfbf[0x20..0x22].copy_from_slice(&6u16.to_le_bytes()); // 64-byte mini sectors
+    dup_cfbf[0x2C..0x30].copy_from_slice(&2u32.to_le_bytes()); // 2 FAT sectors
+    dup_cfbf[0x30..0x34].copy_from_slice(&1u32.to_le_bytes()); // first dir sector
+    dup_cfbf[0x38..0x3C].copy_from_slice(&4096u32.to_le_bytes());
+    dup_cfbf[0x3C..0x40].copy_from_slice(&0xFFFF_FFFEu32.to_le_bytes());
+    dup_cfbf[0x44..0x48].copy_from_slice(&0xFFFF_FFFEu32.to_le_bytes());
+    // Fill DIFAT[0..109] with FREESECT except two duplicate pointers to sector 0
+    for i in 0..109 {
+        let off = 0x4C + i * 4;
+        dup_cfbf[off..off + 4].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    }
+    dup_cfbf[0x4C..0x50].copy_from_slice(&0u32.to_le_bytes());
+    dup_cfbf[0x50..0x54].copy_from_slice(&0u32.to_le_bytes());
+    assert!(matches!(CfbfFile::parse(&dup_cfbf), Err(ForensicError::Parse { .. })));
+
+    // 2. Exact-length FAT chain (128 sectors using all 128 slots of a 512-byte FAT sector) must succeed
+    let mut exact = vec![0u8; 512 * (1 + 128)];
+    exact[0..8].copy_from_slice(&CFBF_MAGIC);
+    exact[0x1C..0x1E].copy_from_slice(&0xFFFEu16.to_le_bytes());
+    exact[0x1E..0x20].copy_from_slice(&9u16.to_le_bytes());
+    exact[0x20..0x22].copy_from_slice(&6u16.to_le_bytes());
+    exact[0x2C..0x30].copy_from_slice(&1u32.to_le_bytes());
+    exact[0x30..0x34].copy_from_slice(&0u32.to_le_bytes()); // dir chain starts at sector 0
+    exact[0x38..0x3C].copy_from_slice(&4096u32.to_le_bytes());
+    exact[0x3C..0x40].copy_from_slice(&0xFFFF_FFFEu32.to_le_bytes());
+    exact[0x44..0x48].copy_from_slice(&0xFFFF_FFFEu32.to_le_bytes());
+    for i in 0..109 {
+        let off = 0x4C + i * 4;
+        exact[off..off + 4].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    }
+    // FAT sits at sector 127, and directory chain visits 0 -> 1 -> ... -> 126 -> 127 -> ENDOFCHAIN (128 sectors)
+    exact[0x4C..0x50].copy_from_slice(&127u32.to_le_bytes());
+    let fat_base = (1 + 127) * 512;
+    for s in 0..127u32 {
+        let off = fat_base + (s as usize) * 4;
+        exact[off..off + 4].copy_from_slice(&(s + 1).to_le_bytes());
+    }
+    exact[fat_base + 127 * 4..fat_base + 128 * 4].copy_from_slice(&0xFFFF_FFFEu32.to_le_bytes());
+    let parsed = CfbfFile::parse(&exact).expect("128-sector chain matching fat.len() must not falsely fail");
+    assert!(parsed.entries().is_empty());
+}
+
+#[test]
+fn vssadmin_text_preserves_set_ids_across_multiple_sets_and_copies() {
+    let text = "\
+Contents of shadow copy set ID: {set-1111}
+   Contained 2 shadow copies at creation time: 2025-05-10 14:22:11
+      Shadow Copy ID: {snap-1a}
+         Original Volume: (C:)\\\\?\\Volume{vol-c}\\
+         Shadow Copy Volume: \\\\?\\GLOBALROOT\\Device\\HarddiskVolumeShadowCopy1
+      Shadow Copy ID: {snap-1b}
+         Original Volume: (D:)\\\\?\\Volume{vol-d}\\
+         Shadow Copy Volume: \\\\?\\GLOBALROOT\\Device\\HarddiskVolumeShadowCopy2
+
+Contents of shadow copy set ID: {set-2222}
+   Contained 1 shadow copies at creation time: 2025-05-11 08:00:00
+      Shadow Copy ID: {snap-2a}
+         Original Volume: (C:)\\\\?\\Volume{vol-c}\\
+         Shadow Copy Volume: \\\\?\\GLOBALROOT\\Device\\HarddiskVolumeShadowCopy3
+";
+    let parsed = parse_vssadmin_text(text);
+    assert_eq!(parsed.len(), 3);
+    assert_eq!(parsed[0].snapshot_id, "{snap-1a}");
+    assert_eq!(parsed[0].set_id.as_deref(), Some("{set-1111}"));
+    assert_eq!(parsed[1].snapshot_id, "{snap-1b}");
+    assert_eq!(parsed[1].set_id.as_deref(), Some("{set-1111}"));
+    assert_eq!(parsed[1].created_time, parsed[0].created_time);
+    assert_eq!(parsed[2].snapshot_id, "{snap-2a}");
+    assert_eq!(parsed[2].set_id.as_deref(), Some("{set-2222}"));
+}

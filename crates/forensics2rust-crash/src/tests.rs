@@ -1131,14 +1131,26 @@ fn codeview_rsds_unsupported_arch_and_pe_error_paths() {
 fn discovery_header_peek_skips_oversized_pagedump_and_non_mdmp_without_reading_body() {
     use std::io::Write;
 
+    fn create_oversized_magic_file(path: &std::path::Path, magic: &[u8]) {
+        let mut f = std::fs::File::create(path).unwrap();
+        f.write_all(magic).unwrap();
+        // Prefer an 8 GiB logical file size where filesystem/disk allows (non-sparse NTFS reserves
+        // clusters eagerly), falling back cleanly on low-disk-space hosts.
+        for size in [8u64 * 1024 * 1024 * 1024, 1024 * 1024 * 1024, 128 * 1024 * 1024] {
+            match f.set_len(size) {
+                Ok(()) => return,
+                Err(err) if err.kind() == std::io::ErrorKind::StorageFull || err.raw_os_error() == Some(112) => {
+                    continue;
+                }
+                Err(err) => panic!("unexpected set_len({size}) failure: {err}"),
+            }
+        }
+        panic!("insufficient disk space even for 128 MiB test file");
+    }
+
     let dir = tempfile::tempdir().unwrap();
     let mem_dmp = dir.path().join("MEMORY.DMP");
-    {
-        let mut f = std::fs::File::create(&mem_dmp).unwrap();
-        f.write_all(b"PAGEDU64").unwrap();
-        // 8 GiB logical file size: std::fs::read would OOM/fail, 8-byte peek handles it instantly.
-        f.set_len(8 * 1024 * 1024 * 1024).unwrap();
-    }
+    create_oversized_magic_file(&mem_dmp, b"PAGEDU64");
 
     // 1. Single-file OfflinePath(MEMORY.DMP) rejects via header peek -> UnsupportedPlatform
     let single_provider = CrashBsodProvider::new(ForensicSource::OfflinePath(mem_dmp.clone()));
@@ -1158,11 +1170,7 @@ fn discovery_header_peek_skips_oversized_pagedump_and_non_mdmp_without_reading_b
     std::fs::write(dir.path().join("valid.dmp"), build_kernel_bsod_x64_mdmp()).unwrap();
 
     let paged32 = dir.path().join("MEMORY32.DMP");
-    {
-        let mut f = std::fs::File::create(&paged32).unwrap();
-        f.write_all(b"PAGEDUMP").unwrap();
-        f.set_len(8 * 1024 * 1024 * 1024).unwrap();
-    }
+    create_oversized_magic_file(&paged32, b"PAGEDUMP");
     let dir_provider = CrashBsodProvider::new(ForensicSource::OfflinePath(dir.path().to_path_buf()));
     let (rows, warnings) = dir_provider.collect_with_diagnostics().unwrap();
     assert_eq!(rows.len(), 1);
@@ -1171,11 +1179,7 @@ fn discovery_header_peek_skips_oversized_pagedump_and_non_mdmp_without_reading_b
     std::fs::remove_file(&paged32).unwrap();
 
     let garbage_dmp = dir.path().join("huge_blob.dmp");
-    {
-        let mut f = std::fs::File::create(&garbage_dmp).unwrap();
-        f.write_all(b"NOTMDMP!").unwrap();
-        f.set_len(8 * 1024 * 1024 * 1024).unwrap();
-    }
+    create_oversized_magic_file(&garbage_dmp, b"NOTMDMP!");
     let (rows, warnings) = dir_provider.collect_with_diagnostics().unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(warnings.len(), 1);
@@ -1390,4 +1394,88 @@ fn mdmp_rva_inside_header_pe_oob_slot_continue_and_exe_module_selection() {
         row.cells[schema.column_index("process_path").unwrap()].to_string(),
         r"C:\app\MyCrasher.EXE"
     );
+}
+
+#[test]
+fn pe_export_cstr_is_bounded_and_mdmp_guards_duplicate_streams_and_oversized_strings() {
+    // 1. PE export whose NUL terminator is 4096 bytes away must be bounded to <= 512 bytes
+    let mut pe_bytes = build_synthetic_pe32_dll();
+    pe_bytes.resize(0x348 + 4097, b'A');
+    pe_bytes[0x348..0x348 + 4096].fill(b'A');
+    pe_bytes[0x348 + 4096] = 0;
+    write_u32(&mut pe_bytes, 0x178 + 0x08, 0x2000); // VirtualSize
+    write_u32(&mut pe_bytes, 0x178 + 0x10, 0x2000); // SizeOfRawData
+    let parsed_pe = PeImageExports::from_bytes(&pe_bytes).unwrap();
+    assert_eq!(parsed_pe.exports.len(), 1);
+    assert_eq!(parsed_pe.exports[0].name.len(), 512);
+
+    // 2. Duplicate singleton MODULE_LIST streams in MINIDUMP_DIRECTORY must only be parsed once
+    let mut dup_buf = Vec::new();
+    push_u32(&mut dup_buf, MDMP_SIGNATURE);
+    push_u32(&mut dup_buf, MINIDUMP_VERSION);
+    push_u32(&mut dup_buf, 3);
+    push_u32(&mut dup_buf, 32);
+    push_u32(&mut dup_buf, 0);
+    push_u32(&mut dup_buf, 1_732_350_400);
+    push_u64(&mut dup_buf, 0);
+    let dir_off = dup_buf.len();
+    dup_buf.resize(dir_off + 3 * 12, 0);
+
+    let sys_rva = dup_buf.len() as u32;
+    push_u16(&mut dup_buf, 9);
+    dup_buf.resize(dup_buf.len() + 54, 0);
+
+    let mod_rva = dup_buf.len() as u32;
+    push_u32(&mut dup_buf, 1);
+    let m0_patch = dup_buf.len() + 0x14;
+    append_module_entry(&mut dup_buf, 0x7FF7_0000_0000, 0x1_0000, 0, 0, 0, 0, 0, 0, 0);
+    let mod_size = (dup_buf.len() as u32) - mod_rva;
+    let m0_name = dup_buf.len() as u32;
+    dup_buf.extend_from_slice(&encode_minidump_string(r"C:\app\demo.exe"));
+    write_u32(&mut dup_buf, m0_patch, m0_name);
+
+    write_u32(&mut dup_buf, dir_off, stream_type::SYSTEM_INFO);
+    write_u32(&mut dup_buf, dir_off + 4, 56);
+    write_u32(&mut dup_buf, dir_off + 8, sys_rva);
+    // Two identical MODULE_LIST directory entries pointing to the same slice
+    write_u32(&mut dup_buf, dir_off + 12, stream_type::MODULE_LIST);
+    write_u32(&mut dup_buf, dir_off + 16, mod_size);
+    write_u32(&mut dup_buf, dir_off + 20, mod_rva);
+    write_u32(&mut dup_buf, dir_off + 24, stream_type::MODULE_LIST);
+    write_u32(&mut dup_buf, dir_off + 28, mod_size);
+    write_u32(&mut dup_buf, dir_off + 32, mod_rva);
+
+    let dump = MinidumpFile::from_bytes(&dup_buf).unwrap();
+    assert_eq!(dump.modules.len(), 1, "duplicate MODULE_LIST stream must be ignored");
+    assert!(
+        dump.warnings.iter().any(|w| w.message.contains("duplicate singleton")),
+        "expected diagnostic warning for duplicate singleton stream"
+    );
+
+    // 3. Oversized MINIDUMP_STRING (> 64 KiB) must be rejected cleanly
+    let mut big_str_buf = Vec::new();
+    push_u32(&mut big_str_buf, MDMP_SIGNATURE);
+    push_u32(&mut big_str_buf, MINIDUMP_VERSION);
+    push_u32(&mut big_str_buf, 1);
+    push_u32(&mut big_str_buf, 32);
+    push_u32(&mut big_str_buf, 0);
+    push_u32(&mut big_str_buf, 1_732_350_400);
+    push_u64(&mut big_str_buf, 0);
+    let bdir = big_str_buf.len();
+    big_str_buf.resize(bdir + 12, 0);
+    let bsys = big_str_buf.len() as u32;
+    push_u16(&mut big_str_buf, 9);
+    big_str_buf.resize(big_str_buf.len() + 54, 0);
+    let bstr = big_str_buf.len() as u32;
+    push_u32(&mut big_str_buf, 70_000);
+    big_str_buf.resize(big_str_buf.len() + 70_000, b'A');
+    write_u32(&mut big_str_buf, (bsys as usize) + 0x18, bstr);
+    write_u32(&mut big_str_buf, bdir, stream_type::SYSTEM_INFO);
+    write_u32(&mut big_str_buf, bdir + 4, 56);
+    write_u32(&mut big_str_buf, bdir + 8, bsys);
+
+    assert!(matches!(
+        MinidumpFile::from_bytes(&big_str_buf),
+        Err(ForensicError::Parse { .. })
+    ));
 }

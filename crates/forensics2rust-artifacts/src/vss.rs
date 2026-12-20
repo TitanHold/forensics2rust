@@ -138,6 +138,7 @@ fn parse_vssadmin_datetime(s: &str) -> Option<DateTime<Utc>> {
 pub fn parse_vssadmin_text(text: &str) -> Vec<ShadowCopyRecord> {
     let mut records = Vec::new();
     let mut current: Option<ShadowCopyRecord> = None;
+    let mut current_set_id: Option<String> = None;
 
     for raw_line in text.lines() {
         let line = raw_line.trim();
@@ -145,10 +146,10 @@ pub fn parse_vssadmin_text(text: &str) -> Vec<ShadowCopyRecord> {
             continue;
         }
         if line.starts_with("Contents of shadow copy set ID:") {
-            let set_id = line.split_once(':').map(|(_, v)| v.trim().to_string());
-            if let Some(ref mut cur) = current {
-                cur.set_id = set_id;
-            }
+            current_set_id = line
+                .split_once(':')
+                .map(|(_, v)| v.trim().to_string())
+                .filter(|s| !s.is_empty());
             continue;
         }
         if line.contains("creation time:") {
@@ -169,7 +170,7 @@ pub fn parse_vssadmin_text(text: &str) -> Vec<ShadowCopyRecord> {
                 originating_machine: String::new(),
                 service_machine: String::new(),
                 provider_id: String::new(),
-                set_id: None,
+                set_id: current_set_id.clone(),
                 attributes: None,
             });
             continue;
@@ -180,6 +181,26 @@ pub fn parse_vssadmin_text(text: &str) -> Vec<ShadowCopyRecord> {
             let key = k.trim().to_ascii_lowercase();
             let val = v.trim().to_string();
             if key.starts_with("shadow copy id") {
+                if !cur.snapshot_id.is_empty() {
+                    let created_time = cur.created_time;
+                    let set_id = cur.set_id.clone();
+                    let prev = std::mem::replace(
+                        cur,
+                        ShadowCopyRecord {
+                            shadow_copy_name: String::new(),
+                            device_object: String::new(),
+                            volume_name: String::new(),
+                            created_time,
+                            snapshot_id: String::new(),
+                            originating_machine: String::new(),
+                            service_machine: String::new(),
+                            provider_id: String::new(),
+                            set_id,
+                            attributes: None,
+                        },
+                    );
+                    records.push(prev);
+                }
                 cur.snapshot_id = val;
             } else if key.starts_with("original volume") {
                 cur.volume_name = val;

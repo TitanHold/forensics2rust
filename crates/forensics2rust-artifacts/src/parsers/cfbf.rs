@@ -114,20 +114,41 @@ impl CfbfFile {
         }
 
         // Collect DIFAT sector IDs pointing to FAT sectors
-        let mut fat_sids = Vec::with_capacity(num_fat_sectors.min(4096));
+        let fat_entries_per_sector = sector_size / 4;
+        let max_fat_sectors = MAX_SECTORS_CAP.div_ceil(fat_entries_per_sector).saturating_add(1);
+        let effective_fat_limit = if num_fat_sectors > 0 {
+            num_fat_sectors.min(max_fat_sectors)
+        } else {
+            max_fat_sectors
+        };
+        let mut fat_sids = Vec::with_capacity(effective_fat_limit.min(4096));
+        let mut seen_fat_sids = HashSet::new();
         for i in 0..109 {
+            if fat_sids.len() >= effective_fat_limit {
+                break;
+            }
             let sid = read_u32_le(bytes, 0x4C + i * 4);
             if sid != FREESECT && sid <= MAXREGSECT {
+                if !seen_fat_sids.insert(sid) {
+                    return Err(ForensicError::parse(
+                        "CFBF",
+                        format!("duplicate FAT sector ID {sid} in header DIFAT"),
+                    ));
+                }
                 fat_sids.push(sid);
             }
         }
 
-        if num_difat_sectors > 0 && first_difat_sector <= MAXREGSECT {
+        if num_difat_sectors > 0 && first_difat_sector <= MAXREGSECT && fat_sids.len() < effective_fat_limit {
             let mut cur_difat = first_difat_sector;
             let mut seen_difat = HashSet::new();
-            let entries_per_difat = (sector_size / 4).saturating_sub(1);
+            let entries_per_difat = fat_entries_per_sector.saturating_sub(1);
             for _ in 0..num_difat_sectors {
-                if cur_difat == ENDOFCHAIN || cur_difat == FREESECT || cur_difat > MAXREGSECT {
+                if cur_difat == ENDOFCHAIN
+                    || cur_difat == FREESECT
+                    || cur_difat > MAXREGSECT
+                    || fat_sids.len() >= effective_fat_limit
+                {
                     break;
                 }
                 if !seen_difat.insert(cur_difat) {
@@ -135,8 +156,17 @@ impl CfbfFile {
                 }
                 let sec = sector_slice(bytes, sector_size, cur_difat)?;
                 for j in 0..entries_per_difat {
+                    if fat_sids.len() >= effective_fat_limit {
+                        break;
+                    }
                     let sid = read_u32_le(sec, j * 4);
                     if sid != FREESECT && sid <= MAXREGSECT {
+                        if !seen_fat_sids.insert(sid) {
+                            return Err(ForensicError::parse(
+                                "CFBF",
+                                format!("duplicate FAT sector ID {sid} in DIFAT chain"),
+                            ));
+                        }
                         fat_sids.push(sid);
                     }
                 }
@@ -145,8 +175,8 @@ impl CfbfFile {
         }
 
         // Build FAT
-        let mut fat = Vec::with_capacity(fat_sids.len().min(4096) * (sector_size / 4));
-        for &fat_sid in fat_sids.iter().take(num_fat_sectors.max(fat_sids.len())) {
+        let mut fat = Vec::with_capacity(fat_sids.len().min(4096) * fat_entries_per_sector);
+        for &fat_sid in fat_sids.iter().take(effective_fat_limit) {
             let sec = sector_slice(bytes, sector_size, fat_sid)?;
             for chunk in sec.as_chunks::<4>().0 {
                 fat.push(u32::from_le_bytes(*chunk));
@@ -316,6 +346,9 @@ fn read_fat_chain(
         cur = *fat
             .get(cur as usize)
             .ok_or_else(|| ForensicError::parse("CFBF", format!("FAT chain sector {cur} out of FAT bounds")))?;
+        if cur == ENDOFCHAIN || cur == FREESECT {
+            return Ok(out);
+        }
     }
 
     Err(ForensicError::parse("CFBF", "FAT chain exceeded maximum sector count"))
@@ -370,6 +403,9 @@ fn read_minifat_chain(
         cur = *minifat
             .get(cur as usize)
             .ok_or_else(|| ForensicError::parse("CFBF", format!("MiniFAT sector {cur} out of bounds")))?;
+        if cur == ENDOFCHAIN || cur == FREESECT {
+            return Ok(out);
+        }
     }
 
     Err(ForensicError::parse(

@@ -754,3 +754,26 @@ fn r4_compliance_zero_prohibited_apis_in_posture_crate() {
         }
     }
 }
+
+#[test]
+fn cbs_log_bounds_overlong_lines_without_oom() {
+    use std::io::Write;
+
+    // A > 1.5 MiB line without a newline followed by a valid CBS line must not OOM or drop the next line
+    let mut payload = vec![b'X'; 1_500_000];
+    payload.push(b'\n');
+    payload.extend_from_slice(
+        b"2025-11-12 08:15:00, Info                  CBS    Finalized Package_for_KB5044284~31bf3856ad364e35~amd64~~22621.4317.1.1\n",
+    );
+    let (recs, _) = parse_cbs_log_bytes(&payload, "overlong.log").expect("overlong line handled");
+    assert_eq!(recs.len(), 1);
+    assert_eq!(recs[0].kb_number.as_deref(), Some("KB5044284"));
+
+    // Same via gzip-compressed stream
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    encoder.write_all(&payload).unwrap();
+    let gz_bytes = encoder.finish().unwrap();
+    let (gz_recs, _) = parse_cbs_log_bytes(&gz_bytes, "overlong.log.gz").expect("gzipped overlong line handled");
+    assert_eq!(gz_recs.len(), 1);
+    assert_eq!(gz_recs[0].kb_number.as_deref(), Some("KB5044284"));
+}
