@@ -5,13 +5,15 @@
 
 use std::collections::HashSet;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use forensics2rust_core::FORENSIC_TOOL_CATALOG;
 pub use guap_export::{
     CustodyLeaf, CustodyManifest, ExportError, ExportFormat, ExportOptions, build_custody_manifest,
     compute_merkle_root_sha256, compute_merkle_root_sha512, export_table, neutralize_spreadsheet_cell, sha256_hex,
-    sha512_hex, write_custody_manifest_json, write_table_export,
+    sha512_hex, try_build_custody_manifest, verify_custody_manifest, verify_custody_manifest_strict,
+    write_custody_manifest_json, write_table_export,
 };
 use guap_table::{TableData, TableError, TableTextCompare};
 use serde::{Deserialize, Serialize};
@@ -123,6 +125,39 @@ pub fn render_table_report(
     export_table(data, format, &opts.export)
 }
 
+fn ensure_not_symlink_if_present(path: &Path, label: &str) -> Result<(), ExportError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(ExportError::CustodyVerification(format!(
+            "refusing to write {label} through symbolic link '{}'",
+            path.display()
+        ))),
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn write_regular_file_no_symlink(path: &Path, bytes: &[u8], label: &str) -> Result<(), ExportError> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        ensure_not_symlink_if_present(parent, "export directory")?;
+        fs::create_dir_all(parent)?;
+        ensure_not_symlink_if_present(parent, "export directory")?;
+    }
+    ensure_not_symlink_if_present(path, label)?;
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && !meta.file_type().is_file()
+    {
+        return Err(ExportError::CustodyVerification(format!(
+            "refusing to overwrite non-regular {label} '{}'",
+            path.display()
+        )));
+    }
+    fs::write(path, bytes)?;
+    Ok(())
+}
+
 /// Writes a single-table export to `path` and optionally emits a `<path>.custody.json` sidecar
 /// containing the SHA-256/SHA-512 [`CustodyManifest`].
 pub fn write_table_report(
@@ -131,7 +166,23 @@ pub fn write_table_report(
     format: ExportFormat,
     opts: &ForensicReportOptions,
 ) -> Result<ForensicCustodyReport, ExportError> {
-    let custody = write_table_export(data, path, format, &opts.export)?;
+    let bytes = export_table(data, format, &opts.export)?;
+    write_regular_file_no_symlink(path, &bytes, "report artifact")?;
+
+    let rel_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| format!("export.{}", format.extension()));
+    let leaf = CustodyLeaf {
+        index: 0,
+        path: rel_name,
+        size_bytes: bytes.len() as u64,
+        sha256: sha256_hex(&bytes),
+        sha512: sha512_hex(&bytes),
+    };
+    let custody = try_build_custody_manifest(&data.schema.tool_id, &opts.export.tool_version, vec![leaf])?;
+
     let sidecar_path = if opts.write_custody_sidecar {
         let sidecar = sidecar_path_for(path);
         write_custody_manifest_json(&custody, &sidecar)?;
@@ -156,7 +207,9 @@ pub fn write_bundle_report(
     format: ExportFormat,
     opts: &ForensicReportOptions,
 ) -> Result<ForensicCustodyReport, ExportError> {
+    ensure_not_symlink_if_present(out_dir, "bundle output directory")?;
     fs::create_dir_all(out_dir)?;
+    ensure_not_symlink_if_present(out_dir, "bundle output directory")?;
 
     let mut leaves = Vec::with_capacity(tables.len());
     let mut artifact_paths = Vec::with_capacity(tables.len());
@@ -182,13 +235,13 @@ pub fn write_bundle_report(
             counter += 1;
         };
 
-        let target = out_dir.join(filename);
+        let target = out_dir.join(&filename);
         let bytes = export_table(table, format, &opts.export)?;
-        fs::write(&target, &bytes)?;
+        write_regular_file_no_symlink(&target, &bytes, "bundle artifact")?;
 
         leaves.push(CustodyLeaf {
             index: leaves.len(),
-            path: target.display().to_string(),
+            path: filename,
             size_bytes: bytes.len() as u64,
             sha256: sha256_hex(&bytes),
             sha512: sha512_hex(&bytes),
@@ -196,7 +249,7 @@ pub fn write_bundle_report(
         artifact_paths.push(target);
     }
 
-    let custody = build_custody_manifest("forensics2rust_bundle", &opts.export.tool_version, leaves);
+    let custody = try_build_custody_manifest("forensics2rust_bundle", &opts.export.tool_version, leaves)?;
     let sidecar_path = if opts.write_custody_sidecar {
         let manifest_path = out_dir.join("custody_manifest.json");
         write_custody_manifest_json(&custody, &manifest_path)?;
@@ -258,8 +311,9 @@ fn sanitize_filename_component(raw: &str) -> String {
 }
 
 fn is_windows_reserved_stem(stem: &str) -> bool {
+    let head = stem.split('.').next().unwrap_or(stem);
     matches!(
-        stem.to_ascii_uppercase().as_str(),
+        head.to_ascii_uppercase().as_str(),
         "CON"
             | "PRN"
             | "AUX"
@@ -473,6 +527,88 @@ mod tests {
         let sha512s: Vec<String> = manifest.leaves.iter().map(|l| l.sha512.clone()).collect();
         assert_eq!(manifest.merkle_root_sha256, compute_merkle_root_sha256(&sha256s));
         assert_eq!(manifest.merkle_root_sha512, compute_merkle_root_sha512(&sha512s));
+        verify_custody_manifest_strict(&manifest).unwrap();
+        assert_eq!(manifest.leaves[0].path, "evtx.all.csv");
+        assert_eq!(manifest.leaves[1].path, "hive.offline.csv");
+        assert_eq!(manifest.leaves[2].path, "srum.net.csv");
+    }
+
+    #[test]
+    fn write_table_report_respects_write_custody_sidecar_false() {
+        let dir = tempdir().unwrap();
+        let out_path = dir.path().join("no_sidecar.csv");
+        let data = sample_table(
+            "evtx.all",
+            vec![Row::new(
+                1,
+                vec![
+                    CellValue::Text("k1".into()),
+                    CellValue::Text("Security".into()),
+                    CellValue::Uint(1),
+                ],
+            )],
+        );
+        let opts = ForensicReportOptions::default().with_custody_sidecar(false);
+
+        let report = write_table_report(&data, &out_path, ExportFormat::Csv, &opts).unwrap();
+        assert!(out_path.is_file());
+        assert!(report.sidecar_path.is_none());
+        assert!(
+            !sidecar_path_for(&out_path).exists(),
+            "sidecar file must not be written when write_custody_sidecar=false"
+        );
+        verify_custody_manifest_strict(&report.custody).unwrap();
+        assert_eq!(report.custody.leaves[0].path, "no_sidecar.csv");
+    }
+
+    #[test]
+    fn sanitize_filename_component_neutralizes_dotted_windows_reserved_names() {
+        assert_eq!(sanitize_filename_component("CON"), "table_CON");
+        assert_eq!(sanitize_filename_component("con.all"), "table_con.all");
+        assert_eq!(sanitize_filename_component("nul.log"), "table_nul.log");
+        assert_eq!(sanitize_filename_component("COM1.test"), "table_COM1.test");
+        assert_eq!(sanitize_filename_component("evtx.all"), "evtx.all");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn report_writers_refuse_symlink_targets() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempdir().unwrap();
+        let victim = dir.path().join("victim.txt");
+        fs::write(&victim, b"do-not-overwrite").unwrap();
+
+        let data = sample_table(
+            "evtx.all",
+            vec![Row::new(
+                1,
+                vec![
+                    CellValue::Text("k".into()),
+                    CellValue::Text("v".into()),
+                    CellValue::Uint(1),
+                ],
+            )],
+        );
+        let opts = ForensicReportOptions::default().with_custody_sidecar(false);
+
+        let link_file = dir.path().join("report_link.csv");
+        symlink(&victim, &link_file).unwrap();
+        assert!(matches!(
+            write_table_report(&data, &link_file, ExportFormat::Csv, &opts),
+            Err(ExportError::CustodyVerification(_))
+        ));
+        assert_eq!(fs::read(&victim).unwrap(), b"do-not-overwrite");
+
+        let bundle_dir = dir.path().join("bundle");
+        fs::create_dir_all(&bundle_dir).unwrap();
+        let bundle_link = bundle_dir.join("evtx.all.csv");
+        symlink(&victim, &bundle_link).unwrap();
+        assert!(matches!(
+            write_bundle_report(&[data], &bundle_dir, ExportFormat::Csv, &opts),
+            Err(ExportError::CustodyVerification(_))
+        ));
+        assert_eq!(fs::read(&victim).unwrap(), b"do-not-overwrite");
     }
 
     #[test]

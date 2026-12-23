@@ -208,6 +208,10 @@ fn binary_offline_subcommand_query_export_and_custody_verification() {
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     assert!(out_csv.is_file());
     assert!(custody_path.is_file());
+    assert!(
+        !forensics2rust_report::sidecar_path_for(&out_csv).exists(),
+        "explicit --custody must not leave a stray default .custody.json sidecar"
+    );
 
     let csv_bytes = fs::read(&out_csv).unwrap();
     let csv_text = String::from_utf8(csv_bytes.clone()).unwrap();
