@@ -1,4 +1,6 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use forensics2rust_core::{DiagnosticWarning, ForensicError, WarningSeverity};
 
@@ -8,6 +10,44 @@ use super::header::EseHeader;
 
 /// Upper bound (16 MiB) on reassembled ESE LongValue payloads to guard against OOM from malicious B-trees.
 pub const MAX_LONG_VALUE_BYTES: usize = 16 * 1024 * 1024;
+/// Upper bound (64 MiB) on memoized LongValue cache entries per table read.
+pub const MAX_LONG_VALUE_CACHE_BYTES: usize = 64 * 1024 * 1024;
+/// Upper bound (256 MiB) on cumulative materialized LongValue bytes across a single table read.
+pub const MAX_TABLE_MATERIALIZED_BYTES: usize = 256 * 1024 * 1024;
+
+#[derive(Debug, Default)]
+struct LvCache {
+    entries: BTreeMap<(u64, bool, bool), ResolvedLongValue>,
+    bytes_used: usize,
+}
+
+fn charge_table_budget(
+    budget: Option<&AtomicUsize>,
+    bytes: usize,
+    lid: u64,
+    warnings: &mut Vec<DiagnosticWarning>,
+) -> Result<(), ForensicError> {
+    let Some(used) = budget else {
+        return Ok(());
+    };
+    let prev = used.fetch_add(bytes, Ordering::Relaxed);
+    if prev
+        .checked_add(bytes)
+        .is_none_or(|total| total > MAX_TABLE_MATERIALIZED_BYTES)
+    {
+        let message = format!(
+            "table LongValue materialization exceeded safety cap {MAX_TABLE_MATERIALIZED_BYTES} bytes at LID {lid}"
+        );
+        warnings.push(DiagnosticWarning {
+            severity: WarningSeverity::Warn,
+            tool_id: "srum.db".to_string(),
+            source: format!("ESE LV {lid}"),
+            message: message.clone(),
+        });
+        return Err(ForensicError::parse("ESE-LV", message));
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone)]
 pub struct ResolvedLongValue {
@@ -47,6 +87,8 @@ pub struct LongValueIndex {
     chunks_8: BTreeMap<u64, Vec<(u32, Vec<u8>)>>,
     sizes_4: BTreeMap<u32, u32>,
     sizes_8: BTreeMap<u64, u32>,
+    cache: Arc<Mutex<LvCache>>,
+    table_budget: Option<Arc<AtomicUsize>>,
 }
 
 impl LongValueIndex {
@@ -56,7 +98,16 @@ impl LongValueIndex {
             chunks_8: BTreeMap::new(),
             sizes_4: BTreeMap::new(),
             sizes_8: BTreeMap::new(),
+            cache: Arc::new(Mutex::new(LvCache::default())),
+            table_budget: None,
         }
+    }
+
+    /// Attaches a shared cumulative materialized-byte budget enforced across repeated
+    /// `LongValue` resolutions during a single table read.
+    pub fn with_table_budget(mut self, budget: Arc<AtomicUsize>) -> Self {
+        self.table_budget = Some(budget);
+        self
     }
 
     #[cfg(test)]
@@ -145,6 +196,8 @@ impl LongValueIndex {
             chunks_8,
             sizes_4,
             sizes_8,
+            cache: Arc::new(Mutex::new(LvCache::default())),
+            table_budget: None,
         })
     }
 
@@ -198,6 +251,35 @@ impl LongValueIndex {
             return Ok(None);
         };
 
+        let cache_key = (lid, tagged_compressed, col_compressed);
+        if let Ok(guard) = self.cache.lock()
+            && let Some(cached) = guard.entries.get(&cache_key)
+        {
+            charge_table_budget(self.table_budget.as_deref(), cached.bytes.len(), lid, warnings)?;
+            return Ok(Some(cached.clone()));
+        }
+
+        let resolved = self.resolve_uncached(lid, ul_size, chunks, tagged_compressed, col_compressed, warnings)?;
+        charge_table_budget(self.table_budget.as_deref(), resolved.bytes.len(), lid, warnings)?;
+        if let Ok(mut guard) = self.cache.lock()
+            && let Some(next_used) = guard.bytes_used.checked_add(resolved.bytes.len())
+            && next_used <= MAX_LONG_VALUE_CACHE_BYTES
+        {
+            guard.bytes_used = next_used;
+            guard.entries.insert(cache_key, resolved.clone());
+        }
+        Ok(Some(resolved))
+    }
+
+    fn resolve_uncached(
+        &self,
+        lid: u64,
+        ul_size: Option<u32>,
+        chunks: &[(u32, Vec<u8>)],
+        tagged_compressed: bool,
+        col_compressed: bool,
+        warnings: &mut Vec<DiagnosticWarning>,
+    ) -> Result<ResolvedLongValue, ForensicError> {
         let should_decompress = tagged_compressed || col_compressed;
         if !should_decompress {
             let mut total_len: usize = 0;
@@ -211,11 +293,11 @@ impl LongValueIndex {
             for (_, chunk) in chunks {
                 combined.extend_from_slice(chunk);
             }
-            return Ok(Some(ResolvedLongValue {
+            return Ok(ResolvedLongValue {
                 bytes: combined,
                 is_utf16_expanded: false,
                 unsupported_compression: false,
-            }));
+            });
         }
 
         // If `tagged_compressed` is explicitly set across multiple chunks where a single
@@ -240,26 +322,26 @@ impl LongValueIndex {
                 combined.extend_from_slice(chunk);
             }
             if combined.is_empty() {
-                return Ok(Some(ResolvedLongValue {
+                return Ok(ResolvedLongValue {
                     bytes: combined,
                     is_utf16_expanded: false,
                     unsupported_compression: false,
-                }));
+                });
             }
             return match decompress_ese_value(&combined, warnings) {
                 Ok(DecompressOutcome::Decompressed {
                     bytes,
                     is_utf16_expanded,
-                }) => Ok(Some(ResolvedLongValue {
+                }) => Ok(ResolvedLongValue {
                     bytes,
                     is_utf16_expanded,
                     unsupported_compression: false,
-                })),
-                Ok(DecompressOutcome::Unsupported { .. }) => Ok(Some(ResolvedLongValue {
+                }),
+                Ok(DecompressOutcome::Unsupported { .. }) => Ok(ResolvedLongValue {
                     bytes: combined,
                     is_utf16_expanded: false,
                     unsupported_compression: true,
-                })),
+                }),
                 Err(err) => {
                     warnings.push(DiagnosticWarning {
                         severity: WarningSeverity::Warn,
@@ -267,11 +349,11 @@ impl LongValueIndex {
                         source: format!("ESE LV {lid}"),
                         message: format!("LongValue decompression failed ({err}); preserving raw binary"),
                     });
-                    Ok(Some(ResolvedLongValue {
+                    Ok(ResolvedLongValue {
                         bytes: combined,
                         is_utf16_expanded: false,
                         unsupported_compression: true,
-                    }))
+                    })
                 }
             };
         }
@@ -323,10 +405,30 @@ impl LongValueIndex {
             }
         }
 
-        Ok(Some(ResolvedLongValue {
+        Ok(ResolvedLongValue {
             bytes: out,
             is_utf16_expanded: any_utf16_expanded,
             unsupported_compression: any_unsupported_or_error,
-        }))
+        })
+    }
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    #[test]
+    fn long_value_table_budget_blocks_row_aliasing_amplification() {
+        let payload = vec![0x41u8; 4096];
+        let budget = Arc::new(AtomicUsize::new(0));
+        // Pre-seed near the cap so two resolutions of 4 KiB exceed MAX_TABLE_MATERIALIZED_BYTES.
+        budget.store(MAX_TABLE_MATERIALIZED_BYTES - 5000, Ordering::Relaxed);
+        let idx = LongValueIndex::from_test_chunks_4(1, Some(4096), vec![(0, payload)]).with_table_budget(budget);
+        let mut warnings = Vec::new();
+        let first = idx.resolve_column(&1u32.to_le_bytes(), false, false, &mut warnings);
+        assert!(first.is_ok());
+        assert_eq!(first.unwrap().unwrap().bytes.len(), 4096);
+        let second = idx.resolve_column(&1u32.to_le_bytes(), false, false, &mut warnings);
+        assert!(second.is_err(), "expected table LongValue budget error on aliased row");
     }
 }

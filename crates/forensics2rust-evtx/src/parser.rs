@@ -7,7 +7,7 @@ use crc32fast::Hasher;
 use forensics2rust_core::{DiagnosticWarning, ForensicError, ForensicSource, WarningSeverity, filetime_to_utc};
 use walkdir::WalkDir;
 
-use crate::binxml::{ChunkCache, decode_binxml_to_xml};
+use crate::binxml::{ChunkCache, decode_binxml_to_xml_with_budget};
 use crate::live;
 use crate::model::{ChannelMetadata, LiveQueryOptions, SourceMetadata};
 pub use crate::model::{EvtxChunkInfo, EvtxFileHeader, EvtxParseOptions, EvtxRecord};
@@ -18,6 +18,12 @@ const CHUNK_MAGIC: &[u8; 8] = b"ElfChnk\0";
 const RECORD_MAGIC: [u8; 4] = [0x2A, 0x2A, 0x00, 0x00];
 const CHUNK_SIZE: usize = 65_536;
 const CHUNK_HEADER_DATA_OFFSET: usize = 0x200;
+/// Cumulative decoded XML budget across an entire EVTX archive or directory sweep (256 MiB).
+const MAX_ARCHIVE_XML_BYTES: usize = 256 * 1024 * 1024;
+/// Cumulative record count cap across an entire EVTX archive or directory sweep.
+const MAX_ARCHIVE_RECORDS: usize = 1_000_000;
+/// Maximum single `.evtx` file size read into memory (512 MiB).
+const MAX_EVTX_FILE_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Pure-Rust `[MS-EVEN6]` EVTX archive parser.
 #[derive(Debug, Clone)]
@@ -36,7 +42,15 @@ impl EvtxArchive {
 
     /// Parses an in-memory EVTX buffer with explicit [`EvtxParseOptions`].
     pub fn from_bytes_with_options(bytes: &[u8], options: EvtxParseOptions) -> Result<Self, ForensicError> {
-        Self::parse_slice(bytes, "<memory>", options)
+        let mut remaining_xml_bytes = MAX_ARCHIVE_XML_BYTES;
+        let mut remaining_records = MAX_ARCHIVE_RECORDS;
+        Self::parse_slice_with_budget(
+            bytes,
+            "<memory>",
+            options,
+            &mut remaining_xml_bytes,
+            &mut remaining_records,
+        )
     }
 
     /// Opens and parses an `.evtx` file from disk using default tolerant DFIR checksum handling.
@@ -46,9 +60,38 @@ impl EvtxArchive {
 
     /// Opens and parses an `.evtx` file from disk with explicit [`EvtxParseOptions`].
     pub fn open_with_options(path: &Path, options: EvtxParseOptions) -> Result<Self, ForensicError> {
+        let mut remaining_xml_bytes = MAX_ARCHIVE_XML_BYTES;
+        let mut remaining_records = MAX_ARCHIVE_RECORDS;
+        Self::open_with_budget(path, options, &mut remaining_xml_bytes, &mut remaining_records)
+    }
+
+    fn open_with_budget(
+        path: &Path,
+        options: EvtxParseOptions,
+        remaining_xml_bytes: &mut usize,
+        remaining_records: &mut usize,
+    ) -> Result<Self, ForensicError> {
+        let meta =
+            fs::symlink_metadata(path).map_err(|err| ForensicError::io_classified(path.display().to_string(), err))?;
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err(ForensicError::InvalidArgument(format!(
+                "refusing symlink or non-regular EVTX file: {}",
+                path.display()
+            )));
+        }
+        if meta.len() > MAX_EVTX_FILE_BYTES {
+            return Err(ForensicError::parse(
+                path.display().to_string(),
+                format!(
+                    "EVTX file size {} exceeds safety cap {} bytes",
+                    meta.len(),
+                    MAX_EVTX_FILE_BYTES
+                ),
+            ));
+        }
         let bytes = fs::read(path).map_err(|err| ForensicError::io_classified(path.display().to_string(), err))?;
         let label = path.display().to_string();
-        Self::parse_slice(&bytes, &label, options)
+        Self::parse_slice_with_budget(&bytes, &label, options, remaining_xml_bytes, remaining_records)
     }
 
     pub fn records(&self) -> &[EvtxRecord] {
@@ -71,7 +114,13 @@ impl EvtxArchive {
         &self.warnings
     }
 
-    fn parse_slice(bytes: &[u8], source_label: &str, options: EvtxParseOptions) -> Result<Self, ForensicError> {
+    fn parse_slice_with_budget(
+        bytes: &[u8],
+        source_label: &str,
+        options: EvtxParseOptions,
+        remaining_xml_bytes: &mut usize,
+        remaining_records: &mut usize,
+    ) -> Result<Self, ForensicError> {
         if bytes.len() < 4096 {
             return Err(ForensicError::parse(
                 source_label,
@@ -292,7 +341,32 @@ impl EvtxArchive {
 
                 let binxml_start = rec_off + 24;
                 let binxml_end = rec_end - 4;
-                let xml = decode_binxml_to_xml(chunk, binxml_start, binxml_end, &mut cache)?;
+                if *remaining_records == 0 {
+                    return Err(ForensicError::parse(
+                        source_label,
+                        format!("EVTX archive record count exceeded safety cap {MAX_ARCHIVE_RECORDS}"),
+                    ));
+                }
+                if *remaining_xml_bytes == 0 {
+                    return Err(ForensicError::parse(
+                        source_label,
+                        format!("EVTX cumulative decoded XML exceeded safety cap {MAX_ARCHIVE_XML_BYTES} bytes"),
+                    ));
+                }
+                let xml = decode_binxml_to_xml_with_budget(
+                    chunk,
+                    binxml_start,
+                    binxml_end,
+                    &mut cache,
+                    *remaining_xml_bytes,
+                )?;
+                *remaining_xml_bytes = remaining_xml_bytes.checked_sub(xml.len()).ok_or_else(|| {
+                    ForensicError::parse(
+                        source_label,
+                        format!("EVTX cumulative decoded XML exceeded safety cap {MAX_ARCHIVE_XML_BYTES} bytes"),
+                    )
+                })?;
+                *remaining_records -= 1;
                 let raw_bytes = chunk[rec_off..rec_end].to_vec();
 
                 let mut record = parse_event_xml(&xml, raw_bytes, rec_id, written_dt, source_label.to_string())?;
@@ -413,9 +487,16 @@ fn load_records_from_path(path: &Path, tool_id: &str) -> Result<LoadedRecords, F
         let mut warnings = Vec::new();
         let mut first_err: Option<ForensicError> = None;
         let mut succeeded_files = 0usize;
+        let mut remaining_xml_bytes = MAX_ARCHIVE_XML_BYTES;
+        let mut remaining_records = MAX_ARCHIVE_RECORDS;
 
         for file_path in evtx_files {
-            match EvtxArchive::open(&file_path) {
+            match EvtxArchive::open_with_budget(
+                &file_path,
+                EvtxParseOptions::default(),
+                &mut remaining_xml_bytes,
+                &mut remaining_records,
+            ) {
                 Ok(archive) => {
                     succeeded_files += 1;
                     warnings.extend(archive.warnings().iter().cloned());
@@ -453,7 +534,23 @@ fn load_records_from_path(path: &Path, tool_id: &str) -> Result<LoadedRecords, F
     )))
 }
 
+fn is_windows_reparse_point(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
 pub(crate) fn collect_evtx_files(dir: &Path) -> Result<Vec<PathBuf>, ForensicError> {
+    let canon_dir =
+        fs::canonicalize(dir).map_err(|err| ForensicError::io_classified(dir.display().to_string(), err))?;
     let mut files = Vec::new();
     for entry in WalkDir::new(dir).follow_links(false) {
         let entry = entry.map_err(|err| {
@@ -467,12 +564,21 @@ pub(crate) fn collect_evtx_files(dir: &Path) -> Result<Vec<PathBuf>, ForensicErr
                 ForensicError::InvalidArgument(format!("failed walking directory {p}"))
             }
         })?;
-        if entry.file_type().is_file()
-            && entry
-                .path()
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("evtx"))
+        let p = entry.path();
+        if let Ok(meta) = fs::symlink_metadata(p) {
+            if meta.file_type().is_symlink() || is_windows_reparse_point(&meta) {
+                continue;
+            }
+            if !meta.file_type().is_file() {
+                continue;
+            }
+        } else {
+            continue;
+        }
+        if p.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("evtx"))
+            && fs::canonicalize(p).is_ok_and(|canon| canon.starts_with(&canon_dir))
         {
             files.push(entry.into_path());
         }

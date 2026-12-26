@@ -83,6 +83,72 @@ pub fn resolve_tool_source(tool_id: &str, source: &ForensicSource) -> Result<For
     }
 }
 
+fn is_windows_reparse_point(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
+fn is_safe_regular_file_under(candidate: &Path, root: &Path) -> bool {
+    let Ok(canon_root) = fs::canonicalize(root) else {
+        return false;
+    };
+    let Ok(rel) = candidate.strip_prefix(root) else {
+        return false;
+    };
+    let mut cur = root.to_path_buf();
+    for comp in rel.components() {
+        cur.push(comp);
+        let Ok(meta) = fs::symlink_metadata(&cur) else {
+            return false;
+        };
+        if meta.file_type().is_symlink() || is_windows_reparse_point(&meta) {
+            return false;
+        }
+    }
+    let Ok(leaf_meta) = fs::symlink_metadata(candidate) else {
+        return false;
+    };
+    if !leaf_meta.file_type().is_file() || leaf_meta.file_type().is_symlink() || is_windows_reparse_point(&leaf_meta) {
+        return false;
+    }
+    fs::canonicalize(candidate).is_ok_and(|canon| canon.starts_with(&canon_root))
+}
+
+fn enforce_offline_override_containment(
+    default_source: &ForensicSource,
+    override_path: &Path,
+    field_name: &str,
+) -> Result<(), McpToolError> {
+    if guap_table::path_guard::has_ntfs_ads(override_path)
+        || guap_table::path_guard::has_reserved_windows_device_prefix(override_path)
+        || guap_table::path_guard::has_reserved_windows_device_name(override_path)
+    {
+        return Err(McpToolError::InvalidParams(format!(
+            "'{field_name}' rejects NTFS ADS, device namespace prefixes, or reserved device names"
+        )));
+    }
+    if let ForensicSource::OfflinePath(root) = default_source {
+        let inside = guap_table::path_guard::try_is_inside_root(override_path, root)
+            .map_err(|e| McpToolError::InvalidParams(format!("'{field_name}' failed containment check: {e}")))?;
+        if !inside {
+            return Err(McpToolError::InvalidParams(format!(
+                "'{field_name}' escapes configured offline evidence root '{}'",
+                root.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn resolve_hive_file_in_dir(tool_id: &str, dir: &Path) -> Option<PathBuf> {
     if tool_id == "hive.watch" {
         for candidate in [
@@ -93,7 +159,7 @@ fn resolve_hive_file_in_dir(tool_id: &str, dir: &Path) -> Option<PathBuf> {
             "regwatch.json",
         ] {
             let p = dir.join(candidate);
-            if p.is_file() {
+            if is_safe_regular_file_under(&p, dir) {
                 return Some(p);
             }
         }
@@ -103,7 +169,7 @@ fn resolve_hive_file_in_dir(tool_id: &str, dir: &Path) -> Option<PathBuf> {
     if tool_id == "hive.diff" {
         for candidate in ["diff_pair.json", "hive_diff.json", "snapshot.json"] {
             let p = dir.join(candidate);
-            if p.is_file() {
+            if is_safe_regular_file_under(&p, dir) {
                 return Some(p);
             }
         }
@@ -125,7 +191,7 @@ fn resolve_hive_file_in_dir(tool_id: &str, dir: &Path) -> Option<PathBuf> {
         "Windows/System32/config/DEFAULT",
     ] {
         let p = dir.join(candidate);
-        if p.is_file() {
+        if is_safe_regular_file_under(&p, dir) {
             return Some(p);
         }
     }
@@ -139,14 +205,28 @@ fn resolve_hive_file_in_dir(tool_id: &str, dir: &Path) -> Option<PathBuf> {
 
 fn find_user_ntuser(dir: &Path) -> Option<PathBuf> {
     let users_dir = dir.join("Users");
-    let Ok(entries) = fs::read_dir(users_dir) else {
+    let users_meta = fs::symlink_metadata(&users_dir).ok()?;
+    if users_meta.file_type().is_symlink() || is_windows_reparse_point(&users_meta) || !users_meta.file_type().is_dir()
+    {
+        return None;
+    }
+    let Ok(entries) = fs::read_dir(&users_dir) else {
         return None;
     };
     let mut paths: Vec<PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
     paths.sort();
     for entry in paths {
+        let Ok(entry_meta) = fs::symlink_metadata(&entry) else {
+            continue;
+        };
+        if entry_meta.file_type().is_symlink()
+            || is_windows_reparse_point(&entry_meta)
+            || !entry_meta.file_type().is_dir()
+        {
+            continue;
+        }
         let candidate = entry.join("NTUSER.DAT");
-        if candidate.is_file() {
+        if is_safe_regular_file_under(&candidate, dir) {
             return Some(candidate);
         }
     }
@@ -162,7 +242,7 @@ fn resolve_srum_file_in_dir(dir: &Path) -> Option<PathBuf> {
         "Windows/SoftwareDistribution/DataStore/DataStore.edb",
     ] {
         let p = dir.join(candidate);
-        if p.is_file() {
+        if is_safe_regular_file_under(&p, dir) {
             return Some(p);
         }
     }
@@ -176,7 +256,7 @@ fn find_first_with_ext(dir: &Path, exts: &[&str]) -> Option<PathBuf> {
     let mut files: Vec<PathBuf> = entries
         .filter_map(Result::ok)
         .map(|e| e.path())
-        .filter(|p| p.is_file())
+        .filter(|p| is_safe_regular_file_under(p, dir))
         .collect();
     files.sort();
     for path in files {
@@ -422,7 +502,10 @@ impl ActionCommand for ForensicTableAction {
         };
 
         let base_source = match override_path {
-            Some(p) => ForensicSource::OfflinePath(p),
+            Some(p) => {
+                enforce_offline_override_containment(&self.default_source, &p, "source_path")?;
+                ForensicSource::OfflinePath(p)
+            }
             None => self.default_source.clone(),
         };
 
@@ -439,6 +522,12 @@ impl ActionCommand for ForensicTableAction {
         } else if self.tool_id == "hive.diff" {
             let baseline = extract_optional_nonempty_str(obj, "baseline_path")?;
             let right = extract_optional_nonempty_str(obj, "right_path")?;
+            if let Some(ref b) = baseline {
+                enforce_offline_override_containment(&self.default_source, Path::new(b), "baseline_path")?;
+            }
+            if let Some(ref r) = right {
+                enforce_offline_override_containment(&self.default_source, Path::new(r), "right_path")?;
+            }
             match (baseline, right) {
                 (Some(left_p), Some(right_p)) => Arc::new(RegistryChangesProvider::between(
                     ForensicSource::OfflinePath(PathBuf::from(left_p)),
@@ -1232,6 +1321,42 @@ mod tests {
                 JsonRpcError::INVALID_PARAMS,
                 "case {idx} should fail with -32602, got: {resp}"
             );
+        }
+    }
+
+    #[test]
+    fn offline_root_confines_source_path_override_and_rejects_symlinks() {
+        let suite = test_fixtures::SyntheticSuiteDir::create();
+        let outside = tempfile::tempdir().unwrap();
+        let outside_file = outside.path().join("outside.evtx");
+        fs::write(&outside_file, b"not-allowed").unwrap();
+
+        let registry = build_registry(
+            PolicyMode::ReadOnlyOnly,
+            ForensicSource::OfflinePath(suite.root().to_path_buf()),
+        );
+        let resp = registry
+            .handle_jsonrpc_request(&json!({
+                "jsonrpc": "2.0",
+                "id": 300,
+                "method": "tools/call",
+                "params": {
+                    "name": "evtx.all",
+                    "arguments": { "source_path": outside_file.to_string_lossy() }
+                }
+            }))
+            .unwrap();
+        assert!(
+            resp.get("error").is_some() || resp["result"]["isError"] == true,
+            "expected error: {resp}"
+        );
+
+        #[cfg(unix)]
+        {
+            let link_path = suite.root().join("NTUSER.DAT");
+            let _ = fs::remove_file(&link_path);
+            std::os::unix::fs::symlink(&outside_file, &link_path).unwrap();
+            assert!(!is_safe_regular_file_under(&link_path, suite.root()));
         }
     }
 }

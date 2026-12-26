@@ -294,8 +294,32 @@ impl PeImageExports {
         Ok(Self { is_pe64, exports })
     }
 
-    /// Reads and parses a PE binary directly from disk (read-only).
+    /// Reads and parses a PE binary directly from disk (read-only), rejecting
+    /// UNC/network/device paths, symlinks, non-regular files, and binaries above
+    /// [`MAX_PE_SYMBOL_FILE_BYTES`].
     pub fn from_path(path: &Path) -> Result<Self, ForensicError> {
+        let raw = path.to_string_lossy();
+        if is_unsafe_module_path(&raw) {
+            return Err(ForensicError::InvalidArgument(format!(
+                "refusing unsafe PE module path: {raw}"
+            )));
+        }
+        let meta = std::fs::symlink_metadata(path)
+            .map_err(|err| ForensicError::io_classified(path.display().to_string(), err))?;
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return Err(ForensicError::InvalidArgument(format!(
+                "refusing symlink or non-regular PE module path: {}",
+                path.display()
+            )));
+        }
+        if meta.len() > MAX_PE_SYMBOL_FILE_BYTES {
+            return Err(ForensicError::InvalidArgument(format!(
+                "PE module '{}' exceeds {} byte safety cap ({} bytes)",
+                path.display(),
+                MAX_PE_SYMBOL_FILE_BYTES,
+                meta.len()
+            )));
+        }
         let bytes = std::fs::read(path).map_err(|err| ForensicError::io_classified(path.display().to_string(), err))?;
         Self::from_bytes(&bytes)
     }
@@ -330,6 +354,27 @@ impl PeImageExports {
     }
 }
 
+/// Upper bound (128 MiB) on local PE files read for export symbol resolution.
+pub const MAX_PE_SYMBOL_FILE_BYTES: u64 = 128 * 1024 * 1024;
+
+/// Returns `true` if `module_path` contains a UNC/network prefix (`\\...`, `//...`),
+/// Windows device/NT object namespace prefix (`\\.\`, `\\?\`, `\??\`, etc.), NUL byte,
+/// or parent-directory (`..`) segment.
+pub(crate) fn is_unsafe_module_path(module_path: &str) -> bool {
+    let trimmed = module_path.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return true;
+    }
+    let normalized = trimmed.replace('/', "\\");
+    if normalized.starts_with(r"\\") || normalized.starts_with(r"\??\") {
+        return true;
+    }
+    if normalized.split('\\').any(|seg| seg == "..") {
+        return true;
+    }
+    false
+}
+
 /// Attempts offline read-only PE export resolution using a per-dump module export cache so each
 /// unique on-disk binary is read and parsed at most once.
 pub fn resolve_va_with_cache(
@@ -338,7 +383,7 @@ pub fn resolve_va_with_cache(
     base_of_image: u64,
     target_va: u64,
 ) -> Option<String> {
-    if target_va < base_of_image {
+    if target_va < base_of_image || is_unsafe_module_path(module_path) {
         return None;
     }
     let delta = target_va - base_of_image;
@@ -347,10 +392,15 @@ pub fn resolve_va_with_cache(
         cached.as_ref()?
     } else {
         let path = Path::new(module_path);
-        let parsed = if path.is_file() {
-            PeImageExports::from_path(path).ok()
-        } else {
-            None
+        let parsed = match std::fs::symlink_metadata(path) {
+            Ok(meta)
+                if !meta.file_type().is_symlink()
+                    && meta.file_type().is_file()
+                    && meta.len() <= MAX_PE_SYMBOL_FILE_BYTES =>
+            {
+                PeImageExports::from_path(path).ok()
+            }
+            _ => None,
         };
         cache.entry(module_path.to_string()).or_insert(parsed).as_ref()?
     };
@@ -363,4 +413,30 @@ pub fn resolve_va_with_cache(
 pub fn resolve_va_with_disk_pe(module_path: &str, base_of_image: u64, target_va: u64) -> Option<String> {
     let mut cache = HashMap::new();
     resolve_va_with_cache(&mut cache, module_path, base_of_image, target_va)
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_unc_device_and_traversal_module_paths() {
+        for bad in [
+            "",
+            "   ",
+            r"\\attacker.example\share\evil.dll",
+            "//attacker.example/share/evil.dll",
+            r"\\.\PhysicalDrive0",
+            r"\\?\C:\Windows\System32\ntdll.dll",
+            r"\??\C:\Windows\System32\ntdll.dll",
+            r"C:\a\..\b\foo.dll",
+            "bad\0path.dll",
+        ] {
+            assert!(is_unsafe_module_path(bad), "expected unsafe module path: {bad:?}");
+            let mut cache = HashMap::new();
+            assert_eq!(resolve_va_with_cache(&mut cache, bad, 0x1000, 0x1010), None);
+        }
+        assert!(!is_unsafe_module_path(r"C:\Windows\System32\ntdll.dll"));
+        assert!(!is_unsafe_module_path("/usr/lib/libfoo.so"));
+    }
 }

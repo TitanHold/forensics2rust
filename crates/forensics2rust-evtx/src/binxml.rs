@@ -275,18 +275,31 @@ fn push_xml_attr(out: &mut String, s: &str, max_bytes: usize) -> Result<(), Fore
 
 /// Decodes a BinXML payload at `chunk[start..end]` (chunk-relative offsets) into
 /// a well-formed UTF-8 XML string.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn decode_binxml_to_xml(
     chunk: &[u8],
     start: usize,
     end: usize,
     cache: &mut ChunkCache,
 ) -> Result<String, ForensicError> {
+    decode_binxml_to_xml_with_budget(chunk, start, end, cache, MAX_BINXML_BYTES)
+}
+
+/// Decodes a BinXML payload enforcing an explicit per-record XML byte cap bounded by `max_bytes`.
+pub(crate) fn decode_binxml_to_xml_with_budget(
+    chunk: &[u8],
+    start: usize,
+    end: usize,
+    cache: &mut ChunkCache,
+    max_bytes: usize,
+) -> Result<String, ForensicError> {
+    let effective_limit = MAX_BINXML_BYTES.min(max_bytes);
     let mut parse_budget = BinXmlBudget::new(MAX_BINXML_NODES, MAX_BINXML_BYTES);
-    let mut inst_budget = BinXmlBudget::new(MAX_BINXML_NODES, MAX_BINXML_BYTES);
+    let mut inst_budget = BinXmlBudget::new(MAX_BINXML_NODES, effective_limit);
     let (nodes, _) = decode_fragment_nodes(chunk, start, end, cache, 0, &mut parse_budget, &mut inst_budget)?;
     let mut xml = String::with_capacity(512);
     for node in &nodes {
-        node.write_xml(&mut xml, 0, MAX_BINXML_BYTES)?;
+        node.write_xml(&mut xml, 0, effective_limit)?;
     }
     Ok(xml)
 }

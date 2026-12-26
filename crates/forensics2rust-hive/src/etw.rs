@@ -839,7 +839,6 @@ mod imp {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
-    use chrono::Utc;
     use forensics2rust_core::{ForensicError, filetime_to_utc};
     use windows::Win32::Foundation::{
         CloseHandle, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_PRIVILEGE_NOT_HELD, ERROR_SUCCESS, GetLastError,
@@ -1074,10 +1073,17 @@ mod imp {
         } else {
             4
         };
-        let timestamp = u64::try_from(rec.EventHeader.TimeStamp)
-            .ok()
-            .and_then(filetime_to_utc)
-            .unwrap_or_else(Utc::now);
+        let timestamp = match u64::try_from(rec.EventHeader.TimeStamp).ok().and_then(filetime_to_utc) {
+            Some(ts) => ts,
+            None => {
+                tracing::warn!(
+                    raw_filetime = rec.EventHeader.TimeStamp,
+                    event_id,
+                    "invalid or negative ETW event timestamp; recording UNIX epoch instead of wall-clock now"
+                );
+                chrono::DateTime::<chrono::Utc>::UNIX_EPOCH
+            }
+        };
 
         let user_data = if rec.UserData.is_null() || rec.UserDataLength == 0 {
             &[][..]

@@ -444,8 +444,9 @@ impl CrashReportProvider {
                 }
             };
 
-            let frames = walk_stack(&dump, true);
-            let attr = attribute_fault_module(&dump, &frames, true);
+            let try_local_pe = self.source.is_live();
+            let frames = walk_stack(&dump, try_local_pe);
+            let attr = attribute_fault_module(&dump, &frames, try_local_pe);
 
             let primary_mod = dump
                 .modules

@@ -738,18 +738,22 @@ fn usermode_x86_mdmp_and_pe32_pe64_exports_resolve_symbols() {
             .contains("ACCESS_VIOLATION")
     );
     assert_eq!(row.cells[idx("fault_module")].to_string(), "faulting.dll");
-    assert_eq!(
-        row.cells[idx("fault_symbol")].to_string(),
-        "faulting.dll!CrashHere+0x20"
-    );
+    // CARB-T2-02: Offline CrashReportProvider must NOT probe untrusted MINIDUMP_MODULE paths on disk.
+    assert_eq!(row.cells[idx("fault_symbol")].to_string(), "faulting.dll+0x1020");
     assert!(row.cells[idx("registers")].to_string().contains("EIP=0x10001020"));
     let cs = row.cells[idx("call_stack_frames")].to_string();
-    assert!(cs.contains("faulting.dll!CrashHere+0x20"));
+    assert!(cs.contains("faulting.dll+0x1020"));
     assert!(cs.contains("demo.exe+0x1200"));
     assert!(cs.contains("demo.exe+0x1050"));
     assert_eq!(row.cells[idx("architecture")].to_string(), "x86 (INTEL)");
     assert!(row.detail_json.is_some());
     assert!(row.raw_bytes.is_some());
+
+    // Explicit live/local PE helper still resolves safe regular local binaries.
+    assert_eq!(
+        crate::pe::resolve_va_with_disk_pe(&dll_path.display().to_string(), 0x1000_0000, 0x1000_1020).as_deref(),
+        Some("faulting.dll!CrashHere+0x20")
+    );
 }
 
 #[test]
