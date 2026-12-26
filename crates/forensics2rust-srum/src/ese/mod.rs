@@ -100,8 +100,9 @@ impl EseDatabase {
         };
 
         let mut warnings = Vec::new();
+        let table_budget = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let lv_index = if let Some(lv_pgno) = schema.lv_pgno_fdp {
-            lv::LongValueIndex::build(&self.data, &self.header, lv_pgno, &mut warnings)?
+            lv::LongValueIndex::build(&self.data, &self.header, lv_pgno, &mut warnings)?.with_table_budget(table_budget)
         } else {
             lv::LongValueIndex::empty()
         };

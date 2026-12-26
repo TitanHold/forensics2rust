@@ -440,6 +440,20 @@ fn is_raw_shadow_device_path(path: &Path) -> bool {
     lower.starts_with(r"\\?\globalroot\") || lower.starts_with(r"\\.\globalroot\")
 }
 
+fn is_windows_reparse_point(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
 fn check_no_symlink_components(path: &Path, allow_not_found: bool) -> Result<(), ForensicError> {
     let mut prefix = PathBuf::new();
     for comp in path.components() {
@@ -453,7 +467,7 @@ fn check_no_symlink_components(path: &Path, allow_not_found: bool) -> Result<(),
             }
             Component::Normal(_) => match fs::symlink_metadata(&prefix) {
                 Ok(m) => {
-                    if m.file_type().is_symlink() {
+                    if m.file_type().is_symlink() || is_windows_reparse_point(&m) {
                         #[cfg(target_os = "macos")]
                         if matches!(prefix.as_os_str().to_str(), Some("/var" | "/tmp" | "/etc")) {
                             continue;
@@ -567,10 +581,56 @@ pub fn restore_previous_file(shadow_file: &Path, dest_path: &Path) -> Result<u64
     {
         fs::create_dir_all(parent).map_err(|err| ForensicError::io_classified(parent.display().to_string(), err))?;
     }
-    let mut writer = fs::File::create(dest_path)
-        .map_err(|err| ForensicError::io_classified(dest_path.display().to_string(), err))?;
-    std::io::copy(&mut reader, &mut writer)
-        .map_err(|err| ForensicError::io_classified(dest_path.display().to_string(), err))
+    check_no_symlink_components(dest_path, true)?;
+
+    // Write to a uniquely named sibling temp file created with `create_new(true)` (O_CREAT|O_EXCL /
+    // CREATE_NEW, never following a symlink) and atomically rename into place after re-verifying
+    // the destination path has no symlink/reparse components.
+    let parent_dir = dest_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let file_name = dest_path.file_name().and_then(|s| s.to_str()).unwrap_or("restore");
+    let pid = std::process::id();
+    let nanos = Utc::now().timestamp_nanos_opt().unwrap_or(0);
+    let mut temp_path = parent_dir.join(format!(".{file_name}.{pid}.{nanos}.tmp"));
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut writer = match opts.open(&temp_path) {
+        Ok(f) => f,
+        Err(_) => {
+            temp_path = parent_dir.join(format!(".{file_name}.{pid}.{nanos}.1.tmp"));
+            opts.open(&temp_path)
+                .map_err(|err| ForensicError::io_classified(temp_path.display().to_string(), err))?
+        }
+    };
+    let copy_res = (|| -> Result<u64, std::io::Error> {
+        let copied = std::io::copy(&mut reader, &mut writer)?;
+        writer.sync_all()?;
+        Ok(copied)
+    })();
+    drop(writer);
+    let copied = match copy_res {
+        Ok(n) => n,
+        Err(err) => {
+            let _ = fs::remove_file(&temp_path);
+            return Err(ForensicError::io_classified(dest_path.display().to_string(), err));
+        }
+    };
+    if let Err(err) = check_no_symlink_components(dest_path, true) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&temp_path, dest_path) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(ForensicError::io_classified(dest_path.display().to_string(), err));
+    }
+    Ok(copied)
 }
 
 /// Safely restores `relative_path` from inside `shadow_root` into `dest_dir`,

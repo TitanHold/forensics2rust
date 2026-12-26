@@ -211,6 +211,8 @@ unsafe fn decode_evt_variant(buf: &[u64]) -> Option<EvtVar> {
     }
 }
 
+const MAX_EVT_VARIANT_BYTES: usize = 64 * 1024 * 1024;
+
 fn query_evt_variant<F>(mut call: F) -> Result<Option<EvtVar>, windows::core::Error>
 where
     F: FnMut(u32, *mut EVT_VARIANT, *mut u32) -> windows::core::Result<()>,
@@ -225,7 +227,15 @@ where
     if let Err(ref err) = first
         && (is_win_code(err, ERROR_INSUFFICIENT_BUFFER) || is_win_code(err, ERROR_MORE_DATA))
     {
-        let needed_u64 = (used as usize).div_ceil(8).max(buf.len() * 2);
+        let used_bytes = used as usize;
+        if used_bytes > MAX_EVT_VARIANT_BYTES {
+            return Err(windows::core::Error::new(
+                windows::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER.to_hresult(),
+                format!("EVT_VARIANT size {used_bytes} exceeds {MAX_EVT_VARIANT_BYTES} byte safety limit"),
+            ));
+        }
+        let max_u64 = MAX_EVT_VARIANT_BYTES.div_ceil(8);
+        let needed_u64 = used_bytes.div_ceil(8).max(buf.len().saturating_mul(2)).min(max_u64);
         buf.resize(needed_u64, 0);
         call(
             (buf.len() * 8) as u32,
