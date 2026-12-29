@@ -1,0 +1,42 @@
+name: Bug Report
+description: Report a bug, parser error, or unexpected behavior in forensics2rust
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting a bug! For security vulnerabilities, please use [GitHub Private Vulnerability Reporting](https://github.com/TitanHold/forensics2rust/security/advisories/new) instead of opening a public issue.
+  - type: input
+    id: version
+    attributes:
+      label: Version / Release Tag
+      placeholder: e.g. 2026.12.20-4e17 or commit SHA
+    validations:
+      required: true
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Affected Surface
+      options:
+        - CLI (forensics2rust)
+        - MCP Server (forensics2rust-mcp)
+        - Win32 GUI (forensics2rust-win32)
+        - Iced GUI (forensics2rust-iced)
+        - Offline Parser Library
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS & Architecture
+      placeholder: e.g. Windows 11 24H2 x86_64 / Ubuntu 24.04 x86_64
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Describe the bug and steps to reproduce
+      placeholder: Include the command invoked (redact sensitive evidence paths/data), expected output, and actual output.
+    validations:
+      required: true

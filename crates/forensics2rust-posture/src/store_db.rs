@@ -4,7 +4,6 @@
 //! (`COMPLETEDUPDATES` + `UPDATEEVENTHISTORYDIAGNOSTICS` SQLite tables, with ESE `0x89ABCDEF` fallback).
 
 use std::collections::HashSet;
-use std::fs;
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
@@ -54,8 +53,10 @@ pub fn parse_store_db_path(path: &Path) -> Result<(Vec<FullUpdateRecord>, Vec<Di
                     Ok(res) => Ok(res),
                     Err(err) => {
                         // Retry via shared byte copy in case of SQLite WAL / sharing-lock contention.
-                        if let Ok(bytes) = fs::read(path)
-                            && sniff_magic(&bytes) == ArtifactKind::Sqlite
+                        if let Ok(bytes) = forensics2rust_core::read_regular_file_bounded(
+                            path,
+                            forensics2rust_core::DEFAULT_MAX_ARTIFACT_BYTES,
+                        ) && sniff_magic(&bytes) == ArtifactKind::Sqlite
                         {
                             let mut res = parse_sqlite_store_db_bytes(&bytes, &source_label)?;
                             res.1.push(DiagnosticWarning {
@@ -70,8 +71,10 @@ pub fn parse_store_db_path(path: &Path) -> Result<(Vec<FullUpdateRecord>, Vec<Di
                     }
                 },
                 Err(open_err) => {
-                    let bytes = fs::read(path)
-                        .map_err(|io_err| ForensicError::io_classified(path.display().to_string(), io_err))?;
+                    let bytes = forensics2rust_core::read_regular_file_bounded(
+                        path,
+                        forensics2rust_core::DEFAULT_MAX_ARTIFACT_BYTES,
+                    )?;
                     if sniff_magic(&bytes) == ArtifactKind::Ese {
                         let db = EseDatabase::from_bytes(&bytes)?;
                         return parse_ese_store_db(&db, &source_label);

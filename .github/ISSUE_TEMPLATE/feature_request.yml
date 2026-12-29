@@ -1,0 +1,23 @@
+name: Feature Request
+description: Suggest a read-only DFIR capability, parser improvement, or workflow enhancement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Reminder: `forensics2rust` is strictly read-only DFIR (no credential extraction, DLL injection, or OS mutation).
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      placeholder: Describe the forensic artifact or workflow need.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      placeholder: Outline the expected CLI, MCP, or GUI behavior.
+    validations:
+      required: true

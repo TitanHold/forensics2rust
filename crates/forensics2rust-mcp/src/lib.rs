@@ -7,7 +7,7 @@
 mod test_fixtures;
 
 use std::fs;
-use std::io::{BufRead, Write};
+use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -734,8 +734,11 @@ fn serialize_table_data(data: &TableData) -> Value {
 }
 
 /// Builds a [`guap_mcp::McpServerRegistry`] exposing all 45 strictly read-only DFIR tools.
-pub fn build_registry(policy: PolicyMode, default_source: ForensicSource) -> McpServerRegistry {
-    let mut registry = McpServerRegistry::new(policy).with_server_info(SERVER_NAME, SERVER_VERSION);
+///
+/// Always pins [`PolicyMode::ReadOnlyOnly`] regardless of the requested `policy` argument so
+/// `guap/rollback` and any mutating action permanently fail closed with JSON-RPC `-32003`.
+pub fn build_registry(_policy: PolicyMode, default_source: ForensicSource) -> McpServerRegistry {
+    let mut registry = McpServerRegistry::new(PolicyMode::ReadOnlyOnly).with_server_info(SERVER_NAME, SERVER_VERSION);
     for provider in collect_all_providers(&default_source) {
         registry.register_action(Arc::new(ForensicTableAction {
             tool_id: provider.tool_id(),
@@ -782,15 +785,67 @@ pub fn handle_jsonrpc_line(registry: &McpServerRegistry, line: &str) -> Option<S
         .and_then(|resp| serde_json::to_string(&resp).ok())
 }
 
-/// Runs the JSON-RPC 2.0 `stdio` loop over explicit `reader` and `writer` streams.
+/// Runs the JSON-RPC 2.0 `stdio` loop over explicit `reader` and `writer` streams,
+/// enforcing [`guap_mcp::MAX_JSONRPC_LINE_BYTES`] per frame to prevent memory exhaustion.
 pub fn serve_reader_writer<R: BufRead, W: Write>(
     registry: &McpServerRegistry,
-    reader: R,
+    mut reader: R,
     mut writer: W,
 ) -> anyhow::Result<()> {
-    for line_res in reader.lines() {
-        let line = line_res?;
-        if let Some(encoded) = handle_jsonrpc_line(registry, &line) {
+    let max_bytes = guap_mcp::MAX_JSONRPC_LINE_BYTES as u64;
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        let n = reader.by_ref().take(max_bytes + 1).read_until(b'\n', &mut buf)?;
+        if n == 0 {
+            break;
+        }
+        if (buf.len() as u64) > max_bytes {
+            // Drain the remainder of the oversized line up to and including `\n` without
+            // consuming the following frame.
+            if !buf.ends_with(b"\n") {
+                loop {
+                    let avail = reader.fill_buf()?;
+                    if avail.is_empty() {
+                        break;
+                    }
+                    if let Some(pos) = avail.iter().position(|&b| b == b'\n') {
+                        reader.consume(pos + 1);
+                        break;
+                    }
+                    let len = avail.len();
+                    reader.consume(len);
+                }
+            }
+            let err_resp = json!({
+                "jsonrpc": "2.0",
+                "id": Value::Null,
+                "error": {
+                    "code": -32700,
+                    "message": format!("JSON-RPC frame exceeded maximum size of {} bytes", guap_mcp::MAX_JSONRPC_LINE_BYTES)
+                }
+            });
+            writeln!(writer, "{err_resp}")?;
+            writer.flush()?;
+            continue;
+        }
+        let line = match std::str::from_utf8(&buf) {
+            Ok(s) => s.trim_end_matches(['\r', '\n']),
+            Err(_) => {
+                let err_resp = json!({
+                    "jsonrpc": "2.0",
+                    "id": Value::Null,
+                    "error": {
+                        "code": -32700,
+                        "message": "Invalid UTF-8 in JSON-RPC frame"
+                    }
+                });
+                writeln!(writer, "{err_resp}")?;
+                writer.flush()?;
+                continue;
+            }
+        };
+        if let Some(encoded) = handle_jsonrpc_line(registry, line) {
             writeln!(writer, "{encoded}")?;
             writer.flush()?;
         }
@@ -1358,5 +1413,47 @@ mod tests {
             std::os::unix::fs::symlink(&outside_file, &link_path).unwrap();
             assert!(!is_safe_regular_file_under(&link_path, suite.root()));
         }
+    }
+
+    #[test]
+    fn build_registry_pins_readonly_even_when_allow_mutating_passed() {
+        let suite = test_fixtures::SyntheticSuiteDir::create();
+        let registry = build_registry(
+            PolicyMode::AllowMutating,
+            ForensicSource::OfflinePath(suite.root().to_path_buf()),
+        );
+        assert_eq!(registry.policy(), PolicyMode::ReadOnlyOnly);
+
+        let rollback_resp = registry
+            .handle_jsonrpc_request(&json!({
+                "jsonrpc": "2.0",
+                "id": 401,
+                "method": "guap/rollback",
+                "params": {}
+            }))
+            .unwrap();
+        assert_eq!(rollback_resp["error"]["code"], JsonRpcError::POLICY_DENIED);
+    }
+
+    #[test]
+    fn serve_reader_writer_rejects_oversized_frame_without_oom() {
+        let suite = test_fixtures::SyntheticSuiteDir::create();
+        let registry = build_registry(
+            PolicyMode::ReadOnlyOnly,
+            ForensicSource::OfflinePath(suite.root().to_path_buf()),
+        );
+        let mut input = vec![b'a'; guap_mcp::MAX_JSONRPC_LINE_BYTES + 16];
+        input.push(b'\n');
+        input.extend_from_slice(br#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#);
+        input.push(b'\n');
+
+        let mut output = Vec::new();
+        serve_reader_writer(&registry, std::io::Cursor::new(input), &mut output).unwrap();
+        let text = String::from_utf8(output).unwrap();
+        let lines: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["error"]["code"], -32700);
+        assert_eq!(lines[1]["id"], 7);
+        assert!(lines[1]["error"].is_null());
     }
 }

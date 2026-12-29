@@ -331,8 +331,10 @@ pub fn collect_executed_programs(
                 return Err(ForensicError::NotFound(path.display().to_string()));
             }
             if path.is_file() {
-                let bytes =
-                    fs::read(path).map_err(|err| ForensicError::io_classified(path.display().to_string(), err))?;
+                let bytes = forensics2rust_core::read_regular_file_bounded(
+                    path,
+                    forensics2rust_core::DEFAULT_MAX_ARTIFACT_BYTES,
+                )?;
                 return collect_executed_programs(&ForensicSource::OfflineBytes(bytes));
             }
             let mut succeeded = 0usize;
@@ -347,7 +349,7 @@ pub fn collect_executed_programs(
                     .and_then(|e| e.to_str())
                     .map(str::to_ascii_lowercase)
                     .unwrap_or_default();
-                let bytes = match fs::read(p) {
+                let bytes = match forensics2rust_core::read_regular_file_bounded(p, 128 * 1024 * 1024) {
                     Ok(b) => b,
                     Err(e) => {
                         warnings.push(DiagnosticWarning {
@@ -543,7 +545,7 @@ pub fn collect_executed_programs(
                         for entry in rd.flatten() {
                             let p = entry.path();
                             if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pf"))
-                                && let Ok(bytes) = fs::read(&p)
+                                && let Ok(bytes) = forensics2rust_core::read_regular_file_bounded(&p, 64 * 1024 * 1024)
                                 && let Ok(pf) = parse_prefetch(&bytes)
                             {
                                 acc.add(
@@ -895,8 +897,10 @@ pub fn collect_last_activity(
                 return Err(ForensicError::NotFound(path.display().to_string()));
             }
             if path.is_file() {
-                let bytes =
-                    fs::read(path).map_err(|err| ForensicError::io_classified(path.display().to_string(), err))?;
+                let bytes = forensics2rust_core::read_regular_file_bounded(
+                    path,
+                    forensics2rust_core::DEFAULT_MAX_ARTIFACT_BYTES,
+                )?;
                 ingest_file_bytes_for_activity(&bytes, Some(path), &mut events)?;
             } else {
                 let mut succeeded = 0usize;
@@ -915,7 +919,7 @@ pub fn collect_last_activity(
                         ext.as_str(),
                         "evtx" | "pf" | "lnk" | "automaticdestinations-ms" | "customdestinations-ms" | "dat" | "hve"
                     );
-                    let bytes = match fs::read(p) {
+                    let bytes = match forensics2rust_core::read_regular_file_bounded(p, 128 * 1024 * 1024) {
                         Ok(b) => b,
                         Err(_) => continue,
                     };
@@ -1026,7 +1030,7 @@ pub fn collect_last_activity(
                         for entry in rd.flatten().take(500) {
                             let p = entry.path();
                             if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
-                                && let Ok(b) = fs::read(&p)
+                                && let Ok(b) = forensics2rust_core::read_regular_file_bounded(&p, 64 * 1024 * 1024)
                             {
                                 let _ = ingest_file_bytes_for_activity(&b, Some(&p), &mut events);
                             }
@@ -1037,7 +1041,7 @@ pub fn collect_last_activity(
                         for entry in rd.flatten().take(200) {
                             let p = entry.path();
                             if p.is_file()
-                                && let Ok(b) = fs::read(&p)
+                                && let Ok(b) = forensics2rust_core::read_regular_file_bounded(&p, 64 * 1024 * 1024)
                             {
                                 let _ = ingest_file_bytes_for_activity(&b, Some(&p), &mut events);
                             }
@@ -1052,7 +1056,7 @@ pub fn collect_last_activity(
                         for entry in rd.flatten().take(500) {
                             let p = entry.path();
                             if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pf"))
-                                && let Ok(b) = fs::read(&p)
+                                && let Ok(b) = forensics2rust_core::read_regular_file_bounded(&p, 64 * 1024 * 1024)
                             {
                                 let _ = ingest_file_bytes_for_activity(&b, Some(&p), &mut events);
                             }

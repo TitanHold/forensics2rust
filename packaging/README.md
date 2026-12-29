@@ -16,7 +16,7 @@ winget validate --manifest .\packaging\winget\manifests\t\TitanHold\forensics2ru
 wingetcreate submit .\packaging\winget\manifests\t\TitanHold\forensics2rust\0.1.0
 ```
 
-Installed portable command aliases: `forensics2rust`, `forensics2rust-win32`, `forensics2rust-iced`.
+Installed portable command aliases: `forensics2rust`, `forensics2rust-win32`, `forensics2rust-iced` (plus `forensics2rust-mcp` inside the release archive).
 
 ## 2. Homebrew (`Linux`; macOS is currently not supported for the time being)
 

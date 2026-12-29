@@ -614,10 +614,7 @@ fn run_hive_subcommand<W: Write>(cli: &Cli, action: &HiveSubcommand, out: &mut W
             let provider = RegistryFileExportProvider::new(source.clone()).with_format((*reg_format).into());
             if let Some(reg_path) = reg_out {
                 let reg_text = provider.export_to_string()?;
-                if let Some(parent) = reg_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                    fs::create_dir_all(parent)?;
-                }
-                fs::write(reg_path, reg_text)?;
+                write_reg_export_no_symlink(reg_path, reg_text.as_bytes())?;
             }
             execute_and_emit_provider(cli, &provider, &source, out)
         }
@@ -628,6 +625,105 @@ fn run_hive_subcommand<W: Write>(cli: &Cli, action: &HiveSubcommand, out: &mut W
             execute_and_emit_provider(cli, provider.as_ref(), &source, out)
         }
     }
+}
+
+fn is_windows_reparse_point(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
+fn ensure_path_not_symlink(path: &Path, label: &str) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() || is_windows_reparse_point(&meta) => {
+            bail!(
+                "refusing to write {label} through symlink or reparse point '{}'",
+                path.display()
+            )
+        }
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err.into()),
+    }
+}
+
+fn write_reg_export_no_symlink(path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent_dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        for ancestor in parent.ancestors() {
+            if !ancestor.as_os_str().is_empty() {
+                ensure_path_not_symlink(ancestor, "export directory")?;
+            }
+        }
+        fs::create_dir_all(parent)?;
+        for ancestor in parent.ancestors() {
+            if !ancestor.as_os_str().is_empty() {
+                ensure_path_not_symlink(ancestor, "export directory")?;
+            }
+        }
+    }
+    ensure_path_not_symlink(path, "registry export")?;
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && !meta.file_type().is_file()
+    {
+        bail!("refusing to overwrite non-regular registry export '{}'", path.display());
+    }
+    let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("export.reg");
+    let pid = std::process::id();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut temp_path = None;
+    let mut file = None;
+    for attempt in 0u32..16 {
+        let candidate = parent_dir.join(format!(".{file_name}.{pid}.{nanos}.{attempt}.tmp"));
+        match opts.open(&candidate) {
+            Ok(f) => {
+                temp_path = Some(candidate);
+                file = Some(f);
+                break;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err.into()),
+        }
+    }
+    let (Some(temp_path), Some(mut file)) = (temp_path, file) else {
+        bail!("unable to allocate temp file for registry export '{}'", path.display());
+    };
+    let write_res = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&temp_path);
+        return Err(err.into());
+    }
+    if let Err(err) = ensure_path_not_symlink(path, "registry export") {
+        let _ = fs::remove_file(&temp_path);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&temp_path, path) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(err.into());
+    }
+    Ok(())
 }
 
 fn run_srum_subcommand<W: Write>(cli: &Cli, action: &SrumSubcommand, out: &mut W) -> Result<()> {

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability (Private Report)
+    url: https://github.com/TitanHold/forensics2rust/security/advisories/new
+    about: Please report security issues privately rather than opening a public issue.
+  - name: Project Wiki & Documentation
+    url: https://github.com/TitanHold/forensics2rust/wiki
+    about: Architecture, CLI reference, MCP server guide, and parser documentation.

@@ -180,8 +180,10 @@ struct LoadedPrefetch {
     raw_bytes: Vec<u8>,
 }
 
+const MAX_EXECUTION_ARTIFACT_BYTES: u64 = 64 * 1024 * 1024;
+
 fn load_prefetch_from_file(path: &Path) -> Result<LoadedPrefetch, ForensicError> {
-    let bytes = fs::read(path).map_err(|err| ForensicError::io_classified(path.display().to_string(), err))?;
+    let bytes = forensics2rust_core::read_regular_file_bounded(path, MAX_EXECUTION_ARTIFACT_BYTES)?;
     let meta = fs::metadata(path).ok();
     let created_time = meta.as_ref().and_then(|m| m.created().ok()).map(DateTime::<Utc>::from);
     let modified_time = meta.as_ref().and_then(|m| m.modified().ok()).map(DateTime::<Utc>::from);
@@ -398,7 +400,7 @@ fn app_id_from_path(path: &Path) -> String {
 }
 
 fn load_jumplist_file(path: &Path) -> Result<(Vec<JumpListRecord>, Vec<DiagnosticWarning>), ForensicError> {
-    let bytes = fs::read(path).map_err(|err| ForensicError::io_classified(path.display().to_string(), err))?;
+    let bytes = forensics2rust_core::read_regular_file_bounded(path, MAX_EXECUTION_ARTIFACT_BYTES)?;
     let app_id = app_id_from_path(path);
     let ext = path
         .extension()
@@ -625,7 +627,7 @@ struct LoadedLnk {
 }
 
 fn load_lnk_from_file(path: &Path) -> Result<LoadedLnk, ForensicError> {
-    let bytes = fs::read(path).map_err(|err| ForensicError::io_classified(path.display().to_string(), err))?;
+    let bytes = forensics2rust_core::read_regular_file_bounded(path, MAX_EXECUTION_ARTIFACT_BYTES)?;
     let meta = fs::metadata(path).ok();
     let os_created = meta.as_ref().and_then(|m| m.created().ok()).map(DateTime::<Utc>::from);
     let os_modified = meta.as_ref().and_then(|m| m.modified().ok()).map(DateTime::<Utc>::from);

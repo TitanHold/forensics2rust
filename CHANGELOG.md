@@ -8,8 +8,16 @@ and releases follow **GUAP Policy G10** (`YYYY.MM.DD-<h4>` Git tags; Cargo SemVe
 ## [Unreleased]
 
 ### Added & Changed
+- **Wave 4 Public Polish & Security Hardening**:
+  - Updated `zbus` `5.19.0 -> 5.19.2` to resolve `RUSTSEC-2026-0724` in `cargo-deny`.
+  - Removed unreachable `cargo` Dependabot block in `.github/dependabot.yml` (sibling path crates `../guap-kit/crates/*` cannot be resolved by Dependabot; `cargo-deny` runs weekly in `ci.yml`).
+  - Added shared `read_regular_file_bounded` helper in `forensics2rust-core` (rejecting symlinks, Windows reparse points, non-regular files, TOCTOU swaps, and oversized artifacts) and replaced remaining unbounded `fs::read` / `read_to_end` calls across domain crates.
+  - Pinned `PolicyMode::ReadOnlyOnly` unconditionally inside `forensics2rust_mcp::build_registry` and enforced `guap_mcp::MAX_JSONRPC_LINE_BYTES` framing bounds in `serve_reader_writer`.
+  - Hardened `forensics2rust-report` and `hive export --reg-out` file writers with ancestor/reparse checks and atomic sibling temp-file replacement (`0o600` on Unix); set `0o600` on `TempDbFile` on Unix.
+  - Removed stale `wgpu` documentation claims (`forensics2rust-iced` uses `tiny-skia`), removed unused macOS branch in `vss.rs`, synced `SECURITY.md` release tag (`2026.12.20-4e17`) and SHA-256 object-format wording, and added `.github/ISSUE_TEMPLATE/`.
+- **Wave 2 Security Remediation (`efb54ec`)**: Hardened offline PE module path loading, EVTX cumulative XML/record/file caps, ESE `LongValue` row-aliasing budgets, MCP offline-root confinement, atomic `restore_previous_file`, `release.yml` gates, and synced `.guap-kit-rev` to `d3012886f246`.
 - **MSRV Alignment (`1.92`)**: Aligned declared `rust-version` and current docs from `1.89` to `1.92` to match resolved `rfd 0.18.0` (`rust-version = "1.92"`).
-- **MCP Schema Validation Parity & `guap-kit` Sync**: Updated `forensics2rust-mcp` schemas for `guap-mcp` pre-execution JSON Schema validation (`-32003` policy precedence ahead of `-32602` invalid-params) — allowing dynamic `srum.db` table columns, union `query` (`["string", "object"]`) and `sort` (`["string", "array"]`) schemas, and `capabilities.experimental.guapRollback = true` (which fails closed with `-32003` under permanent `PolicyMode::ReadOnlyOnly` posture) — and synced `.guap-kit-rev` to `91a7b13f8ed1`.
+- **MCP Schema Validation Parity & `guap-kit` Sync**: Updated `forensics2rust-mcp` schemas for `guap-mcp` pre-execution JSON Schema validation (`-32003` policy precedence ahead of `-32602` invalid-params) — allowing dynamic `srum.db` table columns, union `query` (`["string", "object"]`) and `sort` (`["string", "array"]`) schemas, and `capabilities.experimental.guapRollback = true` (which fails closed with `-32003` under permanent `PolicyMode::ReadOnlyOnly` posture).
 - **Crash Test Stabilization (`d6bfd3f`)**: Sequentialized 8 GiB sparse minidump peek tests in `forensics2rust-crash` to avoid concurrent 24 GiB NTFS temporary file spikes during parallel workspace test runs.
 - **Automated Security Scanning & Policy G10 Releases**: Added `.github/workflows/codeql.yml` (CodeQL static analysis for Rust and GitHub Actions), enforced `cargo-deny` (`advisories bans licenses sources`), and aligned `.github/workflows/release.yml` to Policy G10 (`YYYY.MM.DD-<h4>`) tags with protected `release-approval` environments.
 - **Standalone MCP Binary & MSRV `1.89`**: Added standalone `forensics2rust-mcp` binary (`4` shipped binaries total) and standardized workspace MSRV to Rust `1.89` (`edition = "2024"`).

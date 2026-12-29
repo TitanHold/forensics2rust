@@ -31,4 +31,4 @@ pub use decode::{
 pub use error::{DiagnosticWarning, ForensicError, WarningSeverity, is_elevation_error};
 pub use logging::init_logging;
 pub use query::QueryHelper;
-pub use source::ForensicSource;
+pub use source::{DEFAULT_MAX_ARTIFACT_BYTES, ForensicSource, read_regular_file_bounded};

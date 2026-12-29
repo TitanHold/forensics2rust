@@ -208,8 +208,10 @@ pub fn discover_artifacts(
                 if is_dump_artifact(path, tool_id) {
                     validate_single_dump_magic(path)?;
                 }
-                let bytes =
-                    std::fs::read(path).map_err(|err| ForensicError::io_classified(path.display().to_string(), err))?;
+                let bytes = forensics2rust_core::read_regular_file_bounded(
+                    path,
+                    forensics2rust_core::DEFAULT_MAX_ARTIFACT_BYTES,
+                )?;
                 return Ok(DiscoveryResult {
                     items: vec![DiscoveredArtifact {
                         path: path.display().to_string(),
@@ -303,7 +305,10 @@ pub fn discover_from_live_roots(
                             }
                         }
                     }
-                    match std::fs::read(&root.path) {
+                    match forensics2rust_core::read_regular_file_bounded(
+                        &root.path,
+                        forensics2rust_core::DEFAULT_MAX_ARTIFACT_BYTES,
+                    ) {
                         Ok(bytes) => {
                             out.items.push(DiscoveredArtifact {
                                 path: path_str,
@@ -311,14 +316,14 @@ pub fn discover_from_live_roots(
                                 from_live_scan: true,
                             });
                         }
-                        Err(err) if is_elevation_error(&err) => {
+                        Err(ForensicError::PermissionDenied { message, .. }) => {
                             denied_roots += 1;
-                            last_denied = Some((path_str.clone(), err.to_string()));
+                            last_denied = Some((path_str.clone(), message.clone()));
                             out.warnings.push(DiagnosticWarning {
                                 severity: WarningSeverity::Warn,
                                 tool_id: tool_id.to_string(),
                                 source: path_str,
-                                message: format!("permission denied ({err}); skipping"),
+                                message: format!("permission denied ({message}); skipping"),
                             });
                         }
                         Err(err) => {
@@ -419,7 +424,10 @@ fn collect_dir_sorted(
                 }
             }
         }
-        match std::fs::read(&file_path) {
+        match forensics2rust_core::read_regular_file_bounded(
+            &file_path,
+            forensics2rust_core::DEFAULT_MAX_ARTIFACT_BYTES,
+        ) {
             Ok(bytes) => out.items.push(DiscoveredArtifact {
                 path: path_str,
                 bytes,

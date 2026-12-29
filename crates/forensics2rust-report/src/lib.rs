@@ -125,25 +125,56 @@ pub fn render_table_report(
     export_table(data, format, &opts.export)
 }
 
+fn is_windows_reparse_point(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
 fn ensure_not_symlink_if_present(path: &Path, label: &str) -> Result<(), ExportError> {
     match fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => Err(ExportError::CustodyVerification(format!(
-            "refusing to write {label} through symbolic link '{}'",
-            path.display()
-        ))),
+        Ok(meta) if meta.file_type().is_symlink() || is_windows_reparse_point(&meta) => {
+            Err(ExportError::CustodyVerification(format!(
+                "refusing to write {label} through symbolic link or reparse point '{}'",
+                path.display()
+            )))
+        }
         Ok(_) => Ok(()),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(err) => Err(err.into()),
     }
 }
 
+fn ensure_ancestors_not_symlinks(dir: &Path, label: &str) -> Result<(), ExportError> {
+    for ancestor in dir.ancestors() {
+        if ancestor.as_os_str().is_empty() {
+            continue;
+        }
+        ensure_not_symlink_if_present(ancestor, label)?;
+    }
+    Ok(())
+}
+
 fn write_regular_file_no_symlink(path: &Path, bytes: &[u8], label: &str) -> Result<(), ExportError> {
+    use std::io::Write;
+    let parent_dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
-        ensure_not_symlink_if_present(parent, "export directory")?;
+        ensure_ancestors_not_symlinks(parent, "export directory")?;
         fs::create_dir_all(parent)?;
-        ensure_not_symlink_if_present(parent, "export directory")?;
+        ensure_ancestors_not_symlinks(parent, "export directory")?;
     }
     ensure_not_symlink_if_present(path, label)?;
     if let Ok(meta) = fs::symlink_metadata(path)
@@ -154,7 +185,53 @@ fn write_regular_file_no_symlink(path: &Path, bytes: &[u8], label: &str) -> Resu
             path.display()
         )));
     }
-    fs::write(path, bytes)?;
+    let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("report");
+    let pid = std::process::id();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut temp_path = None;
+    let mut file = None;
+    for attempt in 0u32..16 {
+        let candidate = parent_dir.join(format!(".{file_name}.{pid}.{nanos}.{attempt}.tmp"));
+        match opts.open(&candidate) {
+            Ok(f) => {
+                temp_path = Some(candidate);
+                file = Some(f);
+                break;
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err.into()),
+        }
+    }
+    let (Some(temp_path), Some(mut file)) = (temp_path, file) else {
+        return Err(ExportError::CustodyVerification(format!(
+            "unable to create temporary file for {label} '{}'",
+            path.display()
+        )));
+    };
+    let write_res = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&temp_path);
+        return Err(err.into());
+    }
+    if let Err(err) = ensure_not_symlink_if_present(path, label) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&temp_path, path) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(err.into());
+    }
     Ok(())
 }
 
