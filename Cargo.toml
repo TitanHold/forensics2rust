@@ -21,12 +21,7 @@ edition = "2024"
 rust-version = "1.92"
 license = "Apache-2.0"
 repository = "https://github.com/TitanHold/forensics2rust"
-homepage = "https://guap.ca/forensics2rust/"
-documentation = "https://guap.ca/forensics2rust/"
 authors = ["Forensics2Rust Contributors"]
-description = "100% pure-Rust 45-tool read-only Windows DFIR suite (EVTX, Registry, SRUM, Crash, Artifacts, Posture), dual Win32/Iced GUIs, CLI, and MCP server"
-keywords = ["forensics", "dfir", "evtx", "windows", "mcp"]
-categories = ["command-line-utilities", "gui", "development-tools"]
 
 [workspace.lints.clippy]
 undocumented_unsafe_blocks = "deny"
@@ -67,14 +62,11 @@ csv = "1.4"
 dirs = "7.0"
 flate2 = "1.1"
 crc32fast = "1.5"
-byteorder = "1.5"
 hex = "0.4"
-uuid = { version = "1.29", features = ["v4", "serde"] }
 quick-xml = "0.41"
 
 # Surface / GUI / CLI (verified offline)
 clap = { version = "4.6", features = ["derive"] }
-winsafe = { version = "0.0.29", features = ["gui", "shell"] }
 iced = { version = "0.14", default-features = false, features = ["tiny-skia", "crisp", "web-colors", "tokio", "linux-theme-detection", "x11", "wayland"] }
 tokio = "1.54"
 rfd = "0.18"

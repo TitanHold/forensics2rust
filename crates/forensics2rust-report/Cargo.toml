@@ -13,14 +13,12 @@ description = "Forensic table export and SHA-256/512 Merkle chain-of-custody rep
 forensics2rust-core.workspace = true
 guap-table.workspace = true
 guap-export.workspace = true
-anyhow.workspace = true
 thiserror.workspace = true
 chrono.workspace = true
 csv.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
-walkdir.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]

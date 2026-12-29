@@ -420,12 +420,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "byteorder"
-version = "1.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1fd0f2584146f6f2ef48085050886acf353beff7305ebd1ae69500e27c67f64b"
-
-[[package]]
 name = "byteorder-lite"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1132,11 +1126,8 @@ checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 name = "forensics2rust-artifacts"
 version = "0.1.0"
 dependencies = [
- "anyhow",
- "byteorder",
  "chrono",
  "crc32fast",
- "flate2",
  "forensics2rust-core",
  "forensics2rust-evtx",
  "forensics2rust-hive",
@@ -1145,11 +1136,9 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
- "sha2",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
- "uuid",
  "walkdir",
  "windows",
 ]
@@ -1162,7 +1151,6 @@ dependencies = [
  "chrono",
  "clap",
  "ctrlc",
- "dirs",
  "forensics2rust-artifacts",
  "forensics2rust-core",
  "forensics2rust-crash",
@@ -1175,7 +1163,6 @@ dependencies = [
  "guap-export",
  "guap-mcp",
  "guap-table",
- "rfd",
  "serde",
  "serde_json",
  "tempfile",
@@ -1202,12 +1189,9 @@ dependencies = [
 name = "forensics2rust-crash"
 version = "0.1.0"
 dependencies = [
- "anyhow",
- "byteorder",
  "chrono",
  "forensics2rust-core",
  "guap-table",
- "hex",
  "regex",
  "serde",
  "serde_json",
@@ -1215,15 +1199,12 @@ dependencies = [
  "thiserror 2.0.21",
  "tracing",
  "walkdir",
- "windows",
 ]
 
 [[package]]
 name = "forensics2rust-evtx"
 version = "0.1.0"
 dependencies = [
- "anyhow",
- "byteorder",
  "chrono",
  "crc32fast",
  "forensics2rust-core",
@@ -1243,8 +1224,6 @@ dependencies = [
 name = "forensics2rust-hive"
 version = "0.1.0"
 dependencies = [
- "anyhow",
- "byteorder",
  "chrono",
  "forensics2rust-core",
  "guap-table",
@@ -1255,7 +1234,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
- "walkdir",
  "windows",
 ]
 
@@ -1267,14 +1245,12 @@ dependencies = [
  "arboard",
  "chrono",
  "clap",
- "dirs",
  "forensics2rust-artifacts",
  "forensics2rust-core",
  "forensics2rust-crash",
  "forensics2rust-evtx",
  "forensics2rust-hive",
  "forensics2rust-posture",
- "forensics2rust-report",
  "forensics2rust-srum",
  "guap-export",
  "guap-gui-iced",
@@ -1314,7 +1290,6 @@ dependencies = [
 name = "forensics2rust-posture"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "chrono",
  "flate2",
  "forensics2rust-core",
@@ -1336,7 +1311,6 @@ dependencies = [
 name = "forensics2rust-report"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "chrono",
  "csv",
  "forensics2rust-core",
@@ -1348,15 +1322,12 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
- "walkdir",
 ]
 
 [[package]]
 name = "forensics2rust-srum"
 version = "0.1.0"
 dependencies = [
- "anyhow",
- "byteorder",
  "chrono",
  "forensics2rust-core",
  "guap-table",
@@ -1385,7 +1356,6 @@ dependencies = [
  "forensics2rust-evtx",
  "forensics2rust-hive",
  "forensics2rust-posture",
- "forensics2rust-report",
  "forensics2rust-srum",
  "guap-export",
  "guap-gui-win32",
@@ -3864,7 +3834,6 @@ version = "1.29.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
 dependencies = [
- "getrandom 0.4.3",
  "js-sys",
  "serde_core",
  "wasm-bindgen",

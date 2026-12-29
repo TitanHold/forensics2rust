@@ -12,13 +12,11 @@ description = "4 read-only pure-Rust ESE (SRUDB.dat) database and SRUM telemetry
 [dependencies]
 forensics2rust-core.workspace = true
 guap-table.workspace = true
-anyhow.workspace = true
 thiserror.workspace = true
 chrono.workspace = true
 regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-byteorder.workspace = true
 tracing.workspace = true
 
 [target.'cfg(windows)'.dependencies]

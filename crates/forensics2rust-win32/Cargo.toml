@@ -21,7 +21,6 @@ forensics2rust-srum.workspace = true
 forensics2rust-crash.workspace = true
 forensics2rust-artifacts.workspace = true
 forensics2rust-posture.workspace = true
-forensics2rust-report.workspace = true
 guap-table.workspace = true
 guap-export.workspace = true
 guap-mcp.workspace = true
