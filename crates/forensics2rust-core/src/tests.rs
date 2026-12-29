@@ -264,6 +264,22 @@ fn forensic_source_and_error_mapping() {
     std::fs::write(temp.path(), b"EVTX_TEST").unwrap();
     let file_src = ForensicSource::OfflinePath(temp.path().to_path_buf());
     assert_eq!(file_src.read_bytes().unwrap(), b"EVTX_TEST");
+    assert_eq!(crate::read_regular_file_bounded(temp.path(), 9).unwrap(), b"EVTX_TEST");
+    assert!(matches!(
+        crate::read_regular_file_bounded(temp.path(), 8),
+        Err(ForensicError::Parse { .. })
+    ));
+
+    #[cfg(unix)]
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("link.evtx");
+        std::os::unix::fs::symlink(temp.path(), &link).unwrap();
+        assert!(matches!(
+            crate::read_regular_file_bounded(&link, 1024),
+            Err(ForensicError::InvalidArgument(_))
+        ));
+    }
 
     // Error conversions & classification
     let perm_io = std::io::Error::from(std::io::ErrorKind::PermissionDenied);

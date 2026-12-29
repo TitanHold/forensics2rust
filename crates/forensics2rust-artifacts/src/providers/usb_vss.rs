@@ -7,7 +7,6 @@
 //! - Previous File Versions (`artifacts.previous`)
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::Path;
 use std::time::Duration;
 
@@ -250,8 +249,7 @@ fn load_usb_log_events(
                 return Err(ForensicError::NotFound(path.display().to_string()));
             }
             if path.is_file() {
-                let bytes =
-                    fs::read(path).map_err(|err| ForensicError::io_classified(path.display().to_string(), err))?;
+                let bytes = forensics2rust_core::read_regular_file_bounded(path, 64 * 1024 * 1024)?;
                 events.extend(parse_setupapi_dev_log(&bytes));
             } else {
                 for rel in [
@@ -261,8 +259,7 @@ fn load_usb_log_events(
                 ] {
                     let candidate = path.join(rel);
                     if candidate.is_file() {
-                        let bytes = fs::read(&candidate)
-                            .map_err(|err| ForensicError::io_classified(candidate.display().to_string(), err))?;
+                        let bytes = forensics2rust_core::read_regular_file_bounded(&candidate, 64 * 1024 * 1024)?;
                         events.extend(parse_setupapi_dev_log(&bytes));
                     }
                 }
@@ -278,13 +275,13 @@ fn load_usb_log_events(
             #[cfg(windows)]
             {
                 let log_path = live::live_setupapi_log_path();
-                match fs::read(&log_path) {
+                match forensics2rust_core::read_regular_file_bounded(&log_path, 64 * 1024 * 1024) {
                     Ok(bytes) => events.extend(parse_setupapi_dev_log(&bytes)),
                     Err(err) => warnings.push(DiagnosticWarning {
                         severity: WarningSeverity::Warn,
                         tool_id: "artifacts.usb_log".to_string(),
                         source: log_path.display().to_string(),
-                        message: ForensicError::io_classified(log_path.display().to_string(), err).to_string(),
+                        message: err.to_string(),
                     }),
                 }
 

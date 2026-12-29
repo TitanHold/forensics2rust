@@ -6,7 +6,7 @@
 //! - `posture.defender_status`
 //! - `posture.security_center`
 
-use std::fs;
+const MAX_POSTURE_JSON_BYTES: u64 = 64 * 1024 * 1024;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -202,8 +202,7 @@ fn collect_updates(
                 return match kind {
                     ArtifactKind::Ese => parse_datastore_ese_path(path),
                     ArtifactKind::Json => {
-                        let bytes =
-                            fs::read(path).map_err(|e| ForensicError::io_classified(path.display().to_string(), e))?;
+                        let bytes = forensics2rust_core::read_regular_file_bounded(path, MAX_POSTURE_JSON_BYTES)?;
                         parse_wua_json(&bytes, &path.display().to_string())
                     }
                     other => Err(ForensicError::parse(
@@ -237,8 +236,7 @@ fn collect_updates(
                         return Ok((recs, warnings));
                     }
                     ArtifactKind::Json => {
-                        let bytes =
-                            fs::read(&cand).map_err(|e| ForensicError::io_classified(cand.display().to_string(), e))?;
+                        let bytes = forensics2rust_core::read_regular_file_bounded(&cand, MAX_POSTURE_JSON_BYTES)?;
                         if let Ok((recs, mut w)) = parse_wua_json(&bytes, &cand.display().to_string()) {
                             warnings.append(&mut w);
                             return Ok((recs, warnings));
@@ -542,8 +540,7 @@ fn collect_full_updates(
                     }
                     ArtifactKind::CbsLog | ArtifactKind::GzipCbsLog => parse_cbs_log_path(path),
                     ArtifactKind::Json => {
-                        let bytes =
-                            fs::read(path).map_err(|e| ForensicError::io_classified(path.display().to_string(), e))?;
+                        let bytes = forensics2rust_core::read_regular_file_bounded(path, MAX_POSTURE_JSON_BYTES)?;
                         let (recs, w) = parse_wua_json(&bytes, &path.display().to_string())?;
                         Ok((wua_records_to_full(recs, Some("WuaJson")), w))
                     }
@@ -875,8 +872,7 @@ fn collect_defender_status(
                         Ok((vec![rec], warnings))
                     }
                     ArtifactKind::Json => {
-                        let bytes =
-                            fs::read(path).map_err(|e| ForensicError::io_classified(path.display().to_string(), e))?;
+                        let bytes = forensics2rust_core::read_regular_file_bounded(path, MAX_POSTURE_JSON_BYTES)?;
                         parse_defender_json(&bytes, &path.display().to_string())
                     }
                     other => Err(ForensicError::parse(
@@ -941,7 +937,7 @@ fn collect_defender_status(
 
             if let Some(reg) = reg_snap {
                 for cand in &json_candidates {
-                    if let Ok(bytes) = fs::read(cand)
+                    if let Ok(bytes) = forensics2rust_core::read_regular_file_bounded(cand, MAX_POSTURE_JSON_BYTES)
                         && let Ok(wmi_snaps) = parse_defender_wmi_bundle_json(&bytes, &cand.display().to_string())
                         && !wmi_snaps.is_empty()
                     {
@@ -971,7 +967,7 @@ fn collect_defender_status(
             }
 
             for cand in &json_candidates {
-                if let Ok(bytes) = fs::read(cand)
+                if let Ok(bytes) = forensics2rust_core::read_regular_file_bounded(cand, MAX_POSTURE_JSON_BYTES)
                     && let Ok((mut recs, mut w)) = parse_defender_json(&bytes, &cand.display().to_string())
                 {
                     warnings.append(&mut w);
@@ -1137,7 +1133,7 @@ fn collect_security_center(
                 return Err(ForensicError::NotFound(path.display().to_string()));
             }
             if path.is_file() {
-                let bytes = fs::read(path).map_err(|e| ForensicError::io_classified(path.display().to_string(), e))?;
+                let bytes = forensics2rust_core::read_regular_file_bounded(path, MAX_POSTURE_JSON_BYTES)?;
                 return parse_security_center_json(&bytes, &path.display().to_string());
             }
 
@@ -1151,7 +1147,7 @@ fn collect_security_center(
                 name.ends_with(".json") && (name.contains("security") || name.contains("wsc"))
             });
             for cand in candidates {
-                if let Ok(bytes) = fs::read(&cand)
+                if let Ok(bytes) = forensics2rust_core::read_regular_file_bounded(&cand, MAX_POSTURE_JSON_BYTES)
                     && let Ok((recs, mut w)) = parse_security_center_json(&bytes, &cand.display().to_string())
                 {
                     warnings.append(&mut w);

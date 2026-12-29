@@ -120,21 +120,68 @@ mod win_impl {
     }
 
     pub fn read_ese_path(path: &Path) -> Result<Vec<u8>, ForensicError> {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        let max_bytes = forensics2rust_core::DEFAULT_MAX_ARTIFACT_BYTES;
+        let label = path.display().to_string();
+
+        let meta = std::fs::symlink_metadata(path).map_err(|err| classify_srum_io_error(&label, err))?;
+        if meta.file_type().is_symlink()
+            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+            || !meta.file_type().is_file()
+        {
+            return Err(ForensicError::InvalidArgument(format!(
+                "refusing symlink, reparse point, or non-regular ESE file: {label}"
+            )));
+        }
+        if meta.len() > max_bytes {
+            return Err(ForensicError::parse(
+                &label,
+                format!("ESE file size {} exceeds safety cap {max_bytes} bytes", meta.len()),
+            ));
+        }
+
         let has_backup = try_enable_backup_privilege();
         let share = (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0;
         let flags = if has_backup { FILE_FLAG_BACKUP_SEMANTICS.0 } else { 0 };
 
-        let mut file = OpenOptions::new()
+        let file = OpenOptions::new()
             .read(true)
             .access_mode(FILE_GENERIC_READ.0)
             .share_mode(share)
             .custom_flags(flags)
             .open(path)
-            .map_err(|err| classify_srum_io_error(&path.display().to_string(), err))?;
+            .map_err(|err| classify_srum_io_error(&label, err))?;
 
-        let mut buf = Vec::new();
-        file.read_to_end(&mut buf)
-            .map_err(|err| classify_srum_io_error(&path.display().to_string(), err))?;
+        let opened_meta = file.metadata().map_err(|err| classify_srum_io_error(&label, err))?;
+        if opened_meta.file_type().is_symlink()
+            || (opened_meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+            || !opened_meta.file_type().is_file()
+        {
+            return Err(ForensicError::InvalidArgument(format!(
+                "refusing symlink, reparse point, or non-regular ESE file: {label}"
+            )));
+        }
+        if opened_meta.len() > max_bytes {
+            return Err(ForensicError::parse(
+                &label,
+                format!(
+                    "ESE file size {} exceeds safety cap {max_bytes} bytes",
+                    opened_meta.len()
+                ),
+            ));
+        }
+
+        let mut buf = Vec::with_capacity(usize::try_from(opened_meta.len()).unwrap_or(0).min(16 * 1024 * 1024));
+        file.take(max_bytes.saturating_add(1))
+            .read_to_end(&mut buf)
+            .map_err(|err| classify_srum_io_error(&label, err))?;
+        if (buf.len() as u64) > max_bytes {
+            return Err(ForensicError::parse(
+                &label,
+                format!("ESE file grew beyond safety cap {max_bytes} bytes while reading"),
+            ));
+        }
         Ok(buf)
     }
 
@@ -152,7 +199,13 @@ mod non_win_impl {
     use super::classify_srum_io_error;
 
     pub fn read_ese_path(path: &Path) -> Result<Vec<u8>, ForensicError> {
-        std::fs::read(path).map_err(|err| classify_srum_io_error(&path.display().to_string(), err))
+        let label = path.display().to_string();
+        forensics2rust_core::read_regular_file_bounded(path, forensics2rust_core::DEFAULT_MAX_ARTIFACT_BYTES).map_err(
+            |err| match err {
+                ForensicError::Io { source, .. } => classify_srum_io_error(&label, source),
+                other => other,
+            },
+        )
     }
 
     pub fn read_live_srudb_bytes() -> Result<Vec<u8>, ForensicError> {

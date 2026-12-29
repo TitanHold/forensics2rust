@@ -51,7 +51,14 @@ impl TempDbFile {
         for _ in 0..64 {
             let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
             let candidate = dir.join(format!("{prefix}_{pid}_{seq}.tmp"));
-            match OpenOptions::new().write(true).create_new(true).open(&candidate) {
+            let mut opts = OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            match opts.open(&candidate) {
                 Ok(mut file) => {
                     if let Err(err) = file.write_all(bytes).and_then(|()| file.flush()) {
                         drop(file);

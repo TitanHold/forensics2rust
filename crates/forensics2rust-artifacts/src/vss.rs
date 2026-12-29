@@ -248,16 +248,14 @@ pub fn load_offline_shadow_copies(source: &ForensicSource) -> Result<Vec<ShadowC
                 return Err(ForensicError::NotFound(path.display().to_string()));
             }
             if path.is_file() {
-                let bytes =
-                    fs::read(path).map_err(|err| ForensicError::io_classified(path.display().to_string(), err))?;
+                let bytes = forensics2rust_core::read_regular_file_bounded(path, 64 * 1024 * 1024)?;
                 return load_offline_shadow_copies(&ForensicSource::OfflineBytes(bytes));
             }
             if path.is_dir() {
                 for name in ["vss_catalog.json", "shadows.json", "vssadmin.txt"] {
                     let candidate = path.join(name);
                     if candidate.is_file() {
-                        let bytes = fs::read(&candidate)
-                            .map_err(|err| ForensicError::io_classified(candidate.display().to_string(), err))?;
+                        let bytes = forensics2rust_core::read_regular_file_bounded(&candidate, 64 * 1024 * 1024)?;
                         return load_offline_shadow_copies(&ForensicSource::OfflineBytes(bytes));
                     }
                 }
@@ -274,7 +272,8 @@ pub fn load_offline_shadow_copies(source: &ForensicSource) -> Result<Vec<ShadowC
                     {
                         let meta_path = p.join("shadow_metadata.json");
                         if meta_path.is_file()
-                            && let Ok(bytes) = fs::read(&meta_path)
+                            && let Ok(bytes) =
+                                forensics2rust_core::read_regular_file_bounded(&meta_path, 64 * 1024 * 1024)
                             && let Ok(mut parsed) = parse_vss_json(&bytes)
                         {
                             records.append(&mut parsed);
@@ -377,8 +376,7 @@ pub fn load_offline_previous_files(
                 return Err(ForensicError::NotFound(path.display().to_string()));
             }
             if path.is_file() {
-                let bytes =
-                    fs::read(path).map_err(|err| ForensicError::io_classified(path.display().to_string(), err))?;
+                let bytes = forensics2rust_core::read_regular_file_bounded(path, 64 * 1024 * 1024)?;
                 return load_offline_previous_files(&ForensicSource::OfflineBytes(bytes), opts);
             }
             if path.is_dir() {
@@ -468,10 +466,6 @@ fn check_no_symlink_components(path: &Path, allow_not_found: bool) -> Result<(),
             Component::Normal(_) => match fs::symlink_metadata(&prefix) {
                 Ok(m) => {
                     if m.file_type().is_symlink() || is_windows_reparse_point(&m) {
-                        #[cfg(target_os = "macos")]
-                        if matches!(prefix.as_os_str().to_str(), Some("/var" | "/tmp" | "/etc")) {
-                            continue;
-                        }
                         return Err(ForensicError::InvalidArgument(format!(
                             "refusing symlink or junction path component: {}",
                             prefix.display()

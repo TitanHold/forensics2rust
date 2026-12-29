@@ -399,13 +399,15 @@ impl RegfHive {
 
     /// Opens and parses a `regf` hive file in strict mode.
     pub fn open(path: &Path) -> Result<Self, ForensicError> {
-        let bytes = std::fs::read(path).map_err(|err| ForensicError::io_classified(path.display().to_string(), err))?;
+        let bytes =
+            forensics2rust_core::read_regular_file_bounded(path, forensics2rust_core::DEFAULT_MAX_ARTIFACT_BYTES)?;
         Self::from_bytes(&bytes)
     }
 
     /// Opens and parses a `regf` hive file in tolerant recovery mode.
     pub fn open_tolerant(path: &Path) -> Result<Self, ForensicError> {
-        let bytes = std::fs::read(path).map_err(|err| ForensicError::io_classified(path.display().to_string(), err))?;
+        let bytes =
+            forensics2rust_core::read_regular_file_bounded(path, forensics2rust_core::DEFAULT_MAX_ARTIFACT_BYTES)?;
         Self::from_bytes_tolerant(&bytes)
     }
 
