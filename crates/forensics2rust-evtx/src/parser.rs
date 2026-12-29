@@ -71,25 +71,7 @@ impl EvtxArchive {
         remaining_xml_bytes: &mut usize,
         remaining_records: &mut usize,
     ) -> Result<Self, ForensicError> {
-        let meta =
-            fs::symlink_metadata(path).map_err(|err| ForensicError::io_classified(path.display().to_string(), err))?;
-        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-            return Err(ForensicError::InvalidArgument(format!(
-                "refusing symlink or non-regular EVTX file: {}",
-                path.display()
-            )));
-        }
-        if meta.len() > MAX_EVTX_FILE_BYTES {
-            return Err(ForensicError::parse(
-                path.display().to_string(),
-                format!(
-                    "EVTX file size {} exceeds safety cap {} bytes",
-                    meta.len(),
-                    MAX_EVTX_FILE_BYTES
-                ),
-            ));
-        }
-        let bytes = fs::read(path).map_err(|err| ForensicError::io_classified(path.display().to_string(), err))?;
+        let bytes = forensics2rust_core::read_regular_file_bounded(path, MAX_EVTX_FILE_BYTES)?;
         let label = path.display().to_string();
         Self::parse_slice_with_budget(&bytes, &label, options, remaining_xml_bytes, remaining_records)
     }
@@ -630,16 +612,22 @@ pub(crate) fn load_channels(
             Ok((channels, warnings))
         }
         ForensicSource::OfflinePath(path) => {
-            if !path.exists() {
-                return Err(ForensicError::NotFound(path.display().to_string()));
+            let root_meta = fs::symlink_metadata(path)
+                .map_err(|err| ForensicError::io_classified(path.display().to_string(), err))?;
+            if root_meta.file_type().is_symlink() || is_windows_reparse_point(&root_meta) {
+                return Err(ForensicError::InvalidArgument(format!(
+                    "refusing symlink or reparse point EVTX path: {}",
+                    path.display()
+                )));
             }
-            let files = if path.is_file() {
+            let single_file = root_meta.file_type().is_file();
+            let files = if single_file {
                 vec![path.to_path_buf()]
-            } else if path.is_dir() {
+            } else if root_meta.file_type().is_dir() {
                 collect_evtx_files(path)?
             } else {
                 return Err(ForensicError::InvalidArgument(format!(
-                    "path {} is neither a file nor a directory",
+                    "path {} is neither a regular file nor a directory",
                     path.display()
                 )));
             };
@@ -648,11 +636,10 @@ pub(crate) fn load_channels(
             let mut warnings = Vec::new();
             let mut first_err: Option<ForensicError> = None;
             for file in files {
-                let meta = fs::metadata(&file).ok();
+                let meta = fs::symlink_metadata(&file).ok();
                 let file_size = meta.as_ref().map(|m| m.len());
                 let modified_time = meta.as_ref().and_then(|m| m.modified().ok()).map(DateTime::<Utc>::from);
-                let bytes =
-                    fs::read(&file).map_err(|err| ForensicError::io_classified(file.display().to_string(), err))?;
+                let bytes = forensics2rust_core::read_regular_file_bounded(&file, MAX_EVTX_FILE_BYTES)?;
                 let raw_header = bytes[..bytes.len().min(128)].to_vec();
                 match EvtxArchive::from_bytes(&bytes) {
                     Ok(archive) => {
@@ -687,7 +674,7 @@ pub(crate) fn load_channels(
                         }
                     }
                     Err(err) => {
-                        if path.is_file() {
+                        if single_file {
                             return Err(err);
                         }
                         warnings.push(DiagnosticWarning {
@@ -800,4 +787,37 @@ fn read_u64_le(buf: &[u8], off: usize) -> u64 {
         buf[off + 6],
         buf[off + 7],
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_channels_rejects_oversized_evtx_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let huge = dir.path().join("huge.evtx");
+        let f = fs::File::create(&huge).unwrap();
+        f.set_len(MAX_EVTX_FILE_BYTES + 1).unwrap();
+        drop(f);
+
+        let err = load_channels(&ForensicSource::OfflinePath(huge)).unwrap_err();
+        assert!(matches!(err, ForensicError::Parse { .. }), "unexpected err: {err:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_channels_rejects_symlink_evtx_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real.evtx");
+        fs::write(&real, b"ElfFile\0").unwrap();
+        let link = dir.path().join("link.evtx");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        let err = load_channels(&ForensicSource::OfflinePath(link)).unwrap_err();
+        assert!(
+            matches!(err, ForensicError::InvalidArgument(_)),
+            "unexpected err: {err:?}"
+        );
+    }
 }

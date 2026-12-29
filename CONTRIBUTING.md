@@ -19,6 +19,7 @@ The workspace is organized into 12 modular crates under `crates/`:
    cargo check --workspace --all-targets --offline --locked
    cargo clippy --workspace --all-targets --offline --locked -- -D warnings
    cargo test --workspace --offline --locked
+   cargo deny --locked check advisories bans licenses sources
    ```
 
 ## Guidelines

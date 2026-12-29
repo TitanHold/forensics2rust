@@ -14,7 +14,6 @@ forensics2rust-core.workspace = true
 forensics2rust-hive.workspace = true
 forensics2rust-srum.workspace = true
 guap-table.workspace = true
-anyhow.workspace = true
 thiserror.workspace = true
 chrono.workspace = true
 regex.workspace = true

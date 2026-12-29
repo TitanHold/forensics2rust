@@ -295,8 +295,8 @@ impl PeImageExports {
     }
 
     /// Reads and parses a PE binary directly from disk (read-only), rejecting
-    /// UNC/network/device paths, symlinks, non-regular files, and binaries above
-    /// [`MAX_PE_SYMBOL_FILE_BYTES`].
+    /// UNC/network/device paths, symlinks/reparse points, non-regular files, and
+    /// binaries above [`MAX_PE_SYMBOL_FILE_BYTES`].
     pub fn from_path(path: &Path) -> Result<Self, ForensicError> {
         let raw = path.to_string_lossy();
         if is_unsafe_module_path(&raw) {
@@ -304,23 +304,7 @@ impl PeImageExports {
                 "refusing unsafe PE module path: {raw}"
             )));
         }
-        let meta = std::fs::symlink_metadata(path)
-            .map_err(|err| ForensicError::io_classified(path.display().to_string(), err))?;
-        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
-            return Err(ForensicError::InvalidArgument(format!(
-                "refusing symlink or non-regular PE module path: {}",
-                path.display()
-            )));
-        }
-        if meta.len() > MAX_PE_SYMBOL_FILE_BYTES {
-            return Err(ForensicError::InvalidArgument(format!(
-                "PE module '{}' exceeds {} byte safety cap ({} bytes)",
-                path.display(),
-                MAX_PE_SYMBOL_FILE_BYTES,
-                meta.len()
-            )));
-        }
-        let bytes = std::fs::read(path).map_err(|err| ForensicError::io_classified(path.display().to_string(), err))?;
+        let bytes = forensics2rust_core::read_regular_file_bounded(path, MAX_PE_SYMBOL_FILE_BYTES)?;
         Self::from_bytes(&bytes)
     }
 
@@ -392,16 +376,7 @@ pub fn resolve_va_with_cache(
         cached.as_ref()?
     } else {
         let path = Path::new(module_path);
-        let parsed = match std::fs::symlink_metadata(path) {
-            Ok(meta)
-                if !meta.file_type().is_symlink()
-                    && meta.file_type().is_file()
-                    && meta.len() <= MAX_PE_SYMBOL_FILE_BYTES =>
-            {
-                PeImageExports::from_path(path).ok()
-            }
-            _ => None,
-        };
+        let parsed = PeImageExports::from_path(path).ok();
         cache.entry(module_path.to_string()).or_insert(parsed).as_ref()?
     };
     let matched = exports.resolve_rva(rva)?;
@@ -438,5 +413,23 @@ mod security_tests {
         }
         assert!(!is_unsafe_module_path(r"C:\Windows\System32\ntdll.dll"));
         assert!(!is_unsafe_module_path("/usr/lib/libfoo.so"));
+    }
+
+    #[test]
+    fn from_path_rejects_oversized_and_directory_targets() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            PeImageExports::from_path(dir.path()),
+            Err(ForensicError::InvalidArgument(_))
+        ));
+
+        let huge = dir.path().join("huge.dll");
+        let f = std::fs::File::create(&huge).unwrap();
+        f.set_len(MAX_PE_SYMBOL_FILE_BYTES + 1).unwrap();
+        drop(f);
+        assert!(matches!(
+            PeImageExports::from_path(&huge),
+            Err(ForensicError::Parse { .. })
+        ));
     }
 }
