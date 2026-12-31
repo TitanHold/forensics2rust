@@ -4,10 +4,10 @@ Thank you for your interest in contributing to `forensics2rust`!
 
 ## Code Architecture
 
-The workspace is organized into 12 modular crates under `crates/`:
+The workspace is organized into 11 modular crates under `crates/`:
 - `forensics2rust-core`: `#![forbid(unsafe_code)]` core source models, error classification, 45-tool catalog, DFIR decoders, and `guap-table` query helpers.
 - Domain crates (`-evtx`, `-hive`, `-srum`, `-crash`, `-artifacts`, `-posture`): Pure-Rust offline parsers paired with `#[cfg(windows)]` live API/ETW/WMI/COM collectors.
-- Surface crates (`-report`, `-mcp`, `-cli`, `-win32`, `-iced`): Chain-of-custody exports, read-only JSON-RPC stdio MCP server, CLI, native Win32 virtual-list console, and Iced 0.14 GUI.
+- Surface crates (`-report`, `-mcp`, `-cli`, `-iced`): Chain-of-custody exports, read-only JSON-RPC stdio MCP server, CLI, and Iced 0.14 GUI.
 
 ## Development Workflow
 

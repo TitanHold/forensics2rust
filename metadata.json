@@ -1,13 +1,12 @@
 {
   "name": "Forensics2Rust DFIR Suite",
   "version": "0.1.0",
-  "description": "100% pure-Rust 45-tool read-only Windows DFIR suite (EVTX, Registry, SRUM, Artifacts, Crash, Posture) with Win32 (WinSafe) & Iced 0.14 GUIs, CLI, and read-only MCP server.",
+  "description": "100% pure-Rust 45-tool read-only Windows DFIR suite (EVTX, Registry, SRUM, Artifacts, Crash, Posture) with Iced 0.14 GUI, CLI, and read-only MCP server.",
   "repository": "https://github.com/TitanHold/forensics2rust",
   "homepage": "https://guap.ca/forensics2rust/",
   "license": "Apache-2.0",
   "binaries": [
     "forensics2rust",
-    "forensics2rust-win32",
     "forensics2rust-iced",
     "forensics2rust-mcp"
   ],
@@ -15,7 +14,7 @@
   "majorCapabilities": [
     "45 read-only Windows DFIR tools across 6 domain crates",
     "Pure-Rust offline binary parsers (EVTX, regf, ESE, MDMP, Prefetch, SHLLINK, CFBF)",
-    "Native Win32 (WinSafe) & Iced 0.14 dual desktop consoles",
+    "Cross-platform zero-GPU Iced 0.14 (tiny-skia) desktop console",
     "45-tool strictly read-only MCP JSON-RPC 2.0 stdio server",
     "CSV/TSV/JSON/JSONL/HTML/Markdown exports with SHA-256/512 Merkle chain-of-custody"
   ],

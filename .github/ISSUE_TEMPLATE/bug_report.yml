@@ -21,7 +21,6 @@ body:
       options:
         - CLI (forensics2rust)
         - MCP Server (forensics2rust-mcp)
-        - Win32 GUI (forensics2rust-win32)
         - Iced GUI (forensics2rust-iced)
         - Offline Parser Library
     validations:

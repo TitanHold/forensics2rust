@@ -7,6 +7,9 @@ and releases follow **GUAP Policy G10** (`YYYY.MM.DD-<h4>` Git tags; Cargo SemVe
 
 ## [Unreleased]
 
+### Removed
+- **Legacy Win32 Desktop UI Retirement**: Removed the standalone Win32 desktop console crate and `guap-kit` Win32 UI dependency, consolidating the desktop UI onto cross-platform `forensics2rust-iced` (`iced 0.14` with `tiny-skia` software rendering, `#![forbid(unsafe_code)]`). Live non-GUI Win32 OS/ETW/WMI/COM probes (`forensics2rust-hive/src/etw.rs`, `evtx`, `srum`, `artifacts`, `posture`) remain intact.
+
 ### Added & Changed
 - **Wave 4 Public Polish & Security Hardening**:
   - Updated `zbus` `5.19.0 -> 5.19.2` to resolve `RUSTSEC-2026-0724` in `cargo-deny`.
@@ -25,6 +28,6 @@ and releases follow **GUAP Policy G10** (`YYYY.MM.DD-<h4>` Git tags; Cargo SemVe
 ## [0.1.0] - 2026-11-23
 
 ### Added
-- **12-Crate Pure-Rust DFIR Workspace (Edition 2024, initial MSRV `1.89` -> `1.92`)**: `forensics2rust-core`, `forensics2rust-evtx`, `forensics2rust-hive`, `forensics2rust-srum`, `forensics2rust-crash`, `forensics2rust-artifacts`, `forensics2rust-posture`, `forensics2rust-report`, `forensics2rust-mcp`, `forensics2rust-cli`, `forensics2rust-win32`, and `forensics2rust-iced`.
+- **Pure-Rust DFIR Workspace (Edition 2024, initial MSRV `1.89` -> `1.92`)**: `forensics2rust-core`, `forensics2rust-evtx`, `forensics2rust-hive`, `forensics2rust-srum`, `forensics2rust-crash`, `forensics2rust-artifacts`, `forensics2rust-posture`, `forensics2rust-report`, `forensics2rust-mcp`, `forensics2rust-cli`, and `forensics2rust-iced` (plus legacy Win32 console retired in Unreleased).
 - **`forensics2rust-core` (`#![forbid(unsafe_code)]`)**: `ForensicSource` (`Live`/`OfflinePath`/`OfflineBytes`), `ForensicError` with graceful `guap_table::TableError` mapping and elevation/missing-artifact classification, 45-tool `FORENSIC_TOOL_CATALOG`, pure-Rust Windows DFIR primitive decoders (FILETIME, OLE Automation DATE, SID, mixed-endian GUID, UTF-16LE, IEEE 802.3 CRC-32, hex, ROT13), `QueryHelper` over `guap-table`, and `tracing_subscriber` logging.
 - **Governance & Packaging**: Apache-2.0 `LICENSE`, `NOTICE`, `deny.toml`, `rustfmt.toml`, `.cargo/config.toml`, `mcp.json`, `smithery.yaml`, `metadata.json`, and `packaging/` manifests for WinGet and Homebrew.
