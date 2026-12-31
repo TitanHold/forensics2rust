@@ -1,6 +1,38 @@
 use forensics2rust_core::{DiagnosticWarning, ForensicError, WarningSeverity};
+use zerocopy::little_endian::{U16, U32, U64};
+use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 use super::header::PageFormat;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
+pub struct PageHeaderRaw {
+    pub checksum: U64,
+    pub dbtime_dirtied: U64,
+    pub pgno_prev: U32,
+    pub pgno_next: U32,
+    pub objid_fdp: U32,
+    pub cb_free: U16,
+    pub cb_uncommitted_free: U16,
+    pub ib_mic_free: U16,
+    pub itag_state: U16,
+    pub flags: U32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
+struct PageHeaderLargeExtRaw {
+    _reserved: [u8; 24],
+    pgno_this: U64,
+    _tail: [u8; 8],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
+struct PageTagRaw {
+    size_word: U16,
+    offset_word: U16,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PageFlags(pub u32);
@@ -124,19 +156,24 @@ pub fn parse_page<'a>(
         ));
     }
 
-    let checksum = u64::from_le_bytes(raw[0..8].try_into().unwrap_or([0; 8]));
-    let dbtime_dirtied = u64::from_le_bytes(raw[8..16].try_into().unwrap_or([0; 8]));
-    let pgno_prev = u32::from_le_bytes([raw[16], raw[17], raw[18], raw[19]]);
-    let pgno_next = u32::from_le_bytes([raw[20], raw[21], raw[22], raw[23]]);
-    let objid_fdp = u32::from_le_bytes([raw[24], raw[25], raw[26], raw[27]]);
-    let cb_free = u16::from_le_bytes([raw[28], raw[29]]);
-    let cb_uncommitted_free = u16::from_le_bytes([raw[30], raw[31]]);
-    let ib_mic_free = u16::from_le_bytes([raw[32], raw[33]]);
-    let itag_state = u16::from_le_bytes([raw[34], raw[35]]);
+    let (hdr_raw, rest) = PageHeaderRaw::ref_from_prefix(raw)
+        .map_err(|_| ForensicError::parse("ESE page", format!("page {pgno} failed to map 40-byte header")))?;
+    let checksum = hdr_raw.checksum.get();
+    let dbtime_dirtied = hdr_raw.dbtime_dirtied.get();
+    let pgno_prev = hdr_raw.pgno_prev.get();
+    let pgno_next = hdr_raw.pgno_next.get();
+    let objid_fdp = hdr_raw.objid_fdp.get();
+    let cb_free = hdr_raw.cb_free.get();
+    let cb_uncommitted_free = hdr_raw.cb_uncommitted_free.get();
+    let ib_mic_free = hdr_raw.ib_mic_free.get();
+    let itag_state = hdr_raw.itag_state.get();
     let tag_count = (itag_state & 0x0FFF) as usize;
-    let flags = PageFlags(u32::from_le_bytes([raw[36], raw[37], raw[38], raw[39]]));
+    let flags = PageFlags(hdr_raw.flags.get());
     let pgno_this = if format == PageFormat::Large {
-        Some(u64::from_le_bytes(raw[64..72].try_into().unwrap_or([0; 8])) as u32)
+        let (ext_raw, _) = PageHeaderLargeExtRaw::ref_from_prefix(rest)
+            .map_err(|_| ForensicError::parse("ESE page", format!("page {pgno} failed to map 80-byte large header")))?;
+        #[allow(clippy::cast_possible_truncation)]
+        Some(ext_raw.pgno_this.get() as u32)
     } else {
         None
     };
@@ -153,8 +190,10 @@ pub fn parse_page<'a>(
     let mut tags = Vec::with_capacity(tag_count);
     for itag in 0..tag_count {
         let tag_pos = raw.len() - 4 * (itag + 1);
-        let size_word = u16::from_le_bytes([raw[tag_pos], raw[tag_pos + 1]]);
-        let offset_word = u16::from_le_bytes([raw[tag_pos + 2], raw[tag_pos + 3]]);
+        let tag_raw = PageTagRaw::ref_from_bytes(&raw[tag_pos..tag_pos + 4])
+            .map_err(|_| ForensicError::parse("ESE page", format!("page {pgno} failed to map tag {itag}")))?;
+        let size_word = tag_raw.size_word.get();
+        let offset_word = tag_raw.offset_word.get();
 
         let (size, rel_offset, tag_flags) = match format {
             PageFormat::Small => (

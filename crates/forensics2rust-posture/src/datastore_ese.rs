@@ -561,13 +561,17 @@ pub fn parse_wua_json(
 
         let operation = match entry.operation {
             Some(serde_json::Value::String(s)) => s,
-            Some(serde_json::Value::Number(n)) => map_update_operation(n.as_i64().unwrap_or(1) as i32),
+            Some(serde_json::Value::Number(n)) => {
+                map_update_operation(i32::try_from(n.as_i64().unwrap_or(1)).unwrap_or(1))
+            }
             _ => "Installation".to_string(),
         };
 
         let result_code = match entry.result_code {
             Some(serde_json::Value::String(s)) => s,
-            Some(serde_json::Value::Number(n)) => map_operation_result_code(n.as_i64().unwrap_or(0) as i32),
+            Some(serde_json::Value::Number(n)) => {
+                map_operation_result_code(i32::try_from(n.as_i64().unwrap_or(0)).unwrap_or(0))
+            }
             _ => "Unknown".to_string(),
         };
 

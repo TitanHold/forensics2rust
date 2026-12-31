@@ -576,7 +576,7 @@ pub fn encode_f2retw01_trace(records: &[(u16, u16, u32, u64, &[u8])]) -> Vec<u8>
         out.extend_from_slice(&flags.to_le_bytes());
         out.extend_from_slice(&pid.to_le_bytes());
         out.extend_from_slice(&filetime.to_le_bytes());
-        out.extend_from_slice(&(user_data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&u32::try_from(user_data.len()).unwrap_or(u32::MAX).to_le_bytes());
         out.extend_from_slice(user_data);
     }
     out
@@ -629,7 +629,7 @@ pub fn parse_f2retw01_trace(bytes: &[u8]) -> Result<Vec<RegistryWatchEvent>, For
             4
         };
         let timestamp = filetime_to_utc(ft).unwrap_or_else(Utc::now);
-        let opcode = 31u8.saturating_add(event_id as u8);
+        let opcode = 31u8.saturating_add(u8::try_from(event_id).unwrap_or(u8::MAX));
         let proc_name = format!("PID:{pid}");
 
         if let Some(ev) = state.decode_record(event_id, opcode, pointer_size, pid, 0, timestamp, proc_name, user_data) {
@@ -687,7 +687,7 @@ pub fn parse_offline_watch_bytes(bytes: &[u8]) -> Result<Vec<RegistryWatchEvent>
                 tid: 0,
                 process_name: "reg-script".to_owned(),
                 event_id,
-                opcode: 31 + event_id as u8,
+                opcode: 31u8.saturating_add(u8::try_from(event_id).unwrap_or(u8::MAX)),
                 operation: entry.operation.as_str().to_owned(),
                 key_path: normalize_nt_registry_path(&entry.key_path),
                 value_name: entry.value_name,
@@ -882,22 +882,25 @@ mod imp {
     #[allow(unsafe_code)]
     pub fn is_process_elevated() -> bool {
         let mut token = HANDLE::default();
-        // SAFETY: `GetCurrentProcess()` returns a valid pseudo-handle and `token` is a valid stack out-pointer.
-        let opened = unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) };
+        // SAFETY: `GetCurrentProcess()` returns a valid pseudo-handle for the current process.
+        let current_proc = unsafe { GetCurrentProcess() };
+        // SAFETY: `current_proc` is a valid process pseudo-handle and `token` is a valid stack out-pointer.
+        let opened = unsafe { OpenProcessToken(current_proc, TOKEN_QUERY, &raw mut token) };
         if opened.is_err() {
             return false;
         }
         let _guard = SafeHandle(token);
         let mut elev = TOKEN_ELEVATION::default();
         let mut ret_len: u32 = 0;
-        // SAFETY: `token` is an open `TOKEN_QUERY` handle and `elev` is an initialized `TOKEN_ELEVATION` buffer of exact `size_of::<TOKEN_ELEVATION>()` bytes.
+        let elev_size = u32::try_from(size_of::<TOKEN_ELEVATION>()).unwrap_or(u32::MAX);
+        // SAFETY: `token` is an open `TOKEN_QUERY` handle and `elev` is an initialized `TOKEN_ELEVATION` buffer of exact `elev_size` bytes.
         let ok = unsafe {
             GetTokenInformation(
                 token,
                 TokenElevation,
                 Some((&raw mut elev).cast::<c_void>()),
-                size_of::<TOKEN_ELEVATION>() as u32,
-                &mut ret_len,
+                elev_size,
+                &raw mut ret_len,
             )
         };
         ok.is_ok() && elev.TokenIsElevated != 0
@@ -917,10 +920,10 @@ mod imp {
             if let Ok(proc_handle) = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
                 let _guard = SafeHandle(proc_handle);
                 let mut buf = vec![0u16; 512];
-                let mut size = buf.len() as u32;
+                let mut size = u32::try_from(buf.len()).unwrap_or(u32::MAX);
                 // SAFETY: `proc_handle` is a valid process handle and `buf` has `size` writable `u16` elements.
                 let ok = unsafe {
-                    QueryFullProcessImageNameW(proc_handle, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut size)
+                    QueryFullProcessImageNameW(proc_handle, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &raw mut size)
                 };
                 if ok.is_ok() && size > 0 {
                     let full = String::from_utf16_lossy(&buf[..size as usize]);
@@ -945,21 +948,23 @@ mod imp {
             total_bytes >= props_size + std::mem::size_of_val(session_name_wide),
             "EVENT_TRACE_PROPERTIES buffer too small for logger name"
         );
-        // SAFETY: `buf` is 8-byte aligned (`&mut [u64]`), zero-initialized, and verified large enough to hold `EVENT_TRACE_PROPERTIES` followed by `session_name_wide` without overlap.
-        unsafe {
-            let props = &mut *buf.as_mut_ptr().cast::<EVENT_TRACE_PROPERTIES>();
-            props.Wnode.BufferSize = total_bytes as u32;
-            props.Wnode.Flags = WNODE_FLAG_TRACED_GUID;
-            // ClientContext = 2 => SystemTime (Windows FILETIME)
-            props.Wnode.ClientContext = 2;
-            props.LogFileMode = EVENT_TRACE_REAL_TIME_MODE;
-            props.BufferSize = 64;
-            props.MinimumBuffers = 4;
-            props.MaximumBuffers = 64;
-            props.FlushTimer = 1;
-            props.LoggerNameOffset = props_size as u32;
+        // SAFETY: `buf` is 8-byte aligned (`&mut [u64]`), zero-initialized, and verified large enough to hold `EVENT_TRACE_PROPERTIES`.
+        let props = unsafe { &mut *buf.as_mut_ptr().cast::<EVENT_TRACE_PROPERTIES>() };
+        props.Wnode.BufferSize = u32::try_from(total_bytes).unwrap_or(u32::MAX);
+        props.Wnode.Flags = WNODE_FLAG_TRACED_GUID;
+        // ClientContext = 2 => SystemTime (Windows FILETIME)
+        props.Wnode.ClientContext = 2;
+        props.LogFileMode = EVENT_TRACE_REAL_TIME_MODE;
+        props.BufferSize = 64;
+        props.MinimumBuffers = 4;
+        props.MaximumBuffers = 64;
+        props.FlushTimer = 1;
+        props.LoggerNameOffset = u32::try_from(props_size).unwrap_or(u32::MAX);
 
-            let dst = buf.as_mut_ptr().cast::<u8>().add(props_size).cast::<u16>();
+        // SAFETY: `buf` was asserted to have at least `props_size + size_of_val(session_name_wide)` bytes.
+        let dst = unsafe { buf.as_mut_ptr().cast::<u8>().add(props_size) }.cast::<u16>();
+        // SAFETY: `dst` points within `buf` after `EVENT_TRACE_PROPERTIES` and does not overlap `session_name_wide`.
+        unsafe {
             std::ptr::copy_nonoverlapping(session_name_wide.as_ptr(), dst, session_name_wide.len());
         }
     }
@@ -1152,7 +1157,7 @@ mod imp {
         // SAFETY: `session_handle` is a valid out-pointer, `session_name` is NUL-terminated UTF-16, and `props_buf` is an initialized `EVENT_TRACE_PROPERTIES` buffer.
         let mut err = unsafe {
             StartTraceW(
-                &mut session_handle,
+                &raw mut session_handle,
                 PCWSTR(session_name.as_ptr()),
                 props_buf.as_mut_ptr().cast::<EVENT_TRACE_PROPERTIES>(),
             )
@@ -1174,7 +1179,7 @@ mod imp {
             // SAFETY: `session_handle` is a valid out-pointer, `session_name` is NUL-terminated UTF-16, and `props_buf` was re-initialized for `StartTraceW`.
             err = unsafe {
                 StartTraceW(
-                    &mut session_handle,
+                    &raw mut session_handle,
                     PCWSTR(session_name.as_ptr()),
                     props_buf.as_mut_ptr().cast::<EVENT_TRACE_PROPERTIES>(),
                 )
@@ -1224,13 +1229,13 @@ mod imp {
         let enable_err = unsafe {
             EnableTraceEx2(
                 guard.session_handle,
-                &provider_guid,
+                &raw const provider_guid,
                 EVENT_CONTROL_CODE_ENABLE_PROVIDER.0,
-                TRACE_LEVEL_VERBOSE as u8,
+                u8::try_from(TRACE_LEVEL_VERBOSE).unwrap_or(5),
                 match_any_keyword,
                 0,
                 0,
-                Some(&enable_params),
+                Some(&raw const enable_params),
             )
         };
         if enable_err == ERROR_ACCESS_DENIED || enable_err == ERROR_PRIVILEGE_NOT_HELD {
@@ -1273,7 +1278,7 @@ mod imp {
         logfile.Context = (&raw mut cb_ctx).cast::<c_void>();
 
         // SAFETY: `logfile` references NUL-terminated `logger_name_mut` and stack `cb_ctx`, both of which outlive the trace handle through `guard.stop_session()`.
-        let trace_handle = unsafe { OpenTraceW(&mut logfile) };
+        let trace_handle = unsafe { OpenTraceW(&raw mut logfile) };
         if trace_handle.Value == INVALID_PROCESSTRACE_HANDLE_VAL {
             // SAFETY: `GetLastError` reads the calling thread's last Win32 error immediately after `OpenTraceW` failed.
             let last_err = unsafe { GetLastError() };

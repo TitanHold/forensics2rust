@@ -78,15 +78,11 @@ mod win_impl {
     #[allow(unsafe_code)]
     pub fn try_enable_backup_privilege() -> bool {
         let mut raw_token = HANDLE::default();
-        // SAFETY: `GetCurrentProcess()` returns a pseudo-handle valid for the current process,
-        // and `raw_token` is a valid stack out-pointer for `OpenProcessToken`.
-        let opened = unsafe {
-            OpenProcessToken(
-                GetCurrentProcess(),
-                TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
-                &mut raw_token,
-            )
-        };
+        // SAFETY: `GetCurrentProcess()` returns a pseudo-handle valid for the current process.
+        let current_proc = unsafe { GetCurrentProcess() };
+        // SAFETY: `current_proc` is the current process pseudo-handle and `raw_token` is a valid stack out-pointer.
+        let opened =
+            unsafe { OpenProcessToken(current_proc, TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &raw mut raw_token) };
         if opened.is_err() {
             return false;
         }
@@ -95,7 +91,7 @@ mod win_impl {
         let mut luid = LUID::default();
         // SAFETY: `SE_BACKUP_NAME` is a valid null-terminated UTF-16 constant from `windows`,
         // and `luid` is a valid stack out-pointer.
-        let looked_up = unsafe { LookupPrivilegeValueW(None, SE_BACKUP_NAME, &mut luid) };
+        let looked_up = unsafe { LookupPrivilegeValueW(None, SE_BACKUP_NAME, &raw mut luid) };
         if looked_up.is_err() {
             return false;
         }
@@ -108,9 +104,9 @@ mod win_impl {
             }],
         };
 
-        // SAFETY: `token.0` is an open token handle with `TOKEN_ADJUST_PRIVILEGES`, and `&tp`
+        // SAFETY: `token.0` is an open token handle with `TOKEN_ADJUST_PRIVILEGES`, and `&raw const tp`
         // points to a properly initialized single-privilege `TOKEN_PRIVILEGES` struct.
-        let adjusted = unsafe { AdjustTokenPrivileges(token.0, false, Some(&tp), 0, None, None) };
+        let adjusted = unsafe { AdjustTokenPrivileges(token.0, false, Some(&raw const tp), 0, None, None) };
         if adjusted.is_err() {
             return false;
         }

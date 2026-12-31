@@ -7,9 +7,41 @@ use std::path::Path;
 use chrono::{DateTime, Utc};
 use forensics2rust_core::{ForensicError, bytes_to_hex_lower, read_utf16_le, read_utf16_le_nul};
 use serde::{Deserialize, Serialize};
+use zerocopy::little_endian::{U32, U64};
+use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 pub use builder::RegfBuilder;
 pub use parser::{MAX_KEY_DEPTH, MAX_LIST_DEPTH, compute_regf_checksum, decode_regf_name};
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
+pub struct RegfBaseBlockRaw {
+    pub signature: [u8; 4],
+    pub primary_seq: U32,
+    pub secondary_seq: U32,
+    pub last_written_filetime: U64,
+    pub major_version: U32,
+    pub minor_version: U32,
+    pub file_type: U32,
+    pub file_format: U32,
+    pub root_cell_offset: U32,
+    pub hive_bins_data_size: U32,
+    pub clustering_factor: U32,
+    pub file_name_utf16: [u8; 64],
+    pub _reserved: [u8; 396],
+    pub checksum: U32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
+pub struct HbinHeaderRaw {
+    pub signature: [u8; 4],
+    pub offset_from_first: U32,
+    pub size: U32,
+    pub _reserved: [u8; 8],
+    pub timestamp: U64,
+    pub spare: U32,
+}
 
 pub const KEY_VOLATILE: u16 = 0x0001;
 pub const KEY_HIVE_EXIT: u16 = 0x0002;

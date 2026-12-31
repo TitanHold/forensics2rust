@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![allow(clippy::cast_possible_truncation)]
 
 use chrono::{DateTime, TimeZone, Utc};
 use forensics2rust_core::{crc32_ieee, rot13, utc_to_filetime};

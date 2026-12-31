@@ -1,3 +1,5 @@
+#![allow(clippy::cast_possible_truncation)]
+
 use std::io::Write;
 
 use forensics2rust_core::{ForensicError, ForensicSource, QueryHelper};

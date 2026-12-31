@@ -86,7 +86,7 @@ impl Drop for VariantGuard {
     fn drop(&mut self) {
         // SAFETY: `self.0` is an initialized `VARIANT` owned by `VariantGuard` and cleared once on drop.
         unsafe {
-            let _ = VariantClear(&mut self.0);
+            let _ = VariantClear(&raw mut self.0);
         }
     }
 }
@@ -174,7 +174,7 @@ fn query_wmi_objects(services: &IWbemServices, wql: &str) -> Result<Vec<IWbemCla
         let mut objs: [Option<IWbemClassObject>; 1] = [None];
         let mut returned: u32 = 0;
         // SAFETY: `enumerator` is a valid `IEnumWbemClassObject`, `objs` is a 1-element out-slice, and `returned` is a valid out-pointer.
-        let hr = unsafe { enumerator.Next(WBEM_INFINITE, &mut objs, &mut returned) };
+        let hr = unsafe { enumerator.Next(WBEM_INFINITE, &mut objs, &raw mut returned) };
         if hr.is_err() {
             return Err(windows::core::Error::from(hr));
         }
@@ -196,13 +196,13 @@ fn wmi_get_variant(obj: &IWbemClassObject, prop: &str) -> Option<VariantGuard> {
     wide.push(0);
     let mut var = VariantGuard::new();
     // SAFETY: `wide` is NUL-terminated UTF-16 alive for the call and `var.0` is an initialized `VARIANT` out-parameter.
-    let res = unsafe { obj.Get(PCWSTR(wide.as_ptr()), 0, &mut var.0, None, None) };
+    let res = unsafe { obj.Get(PCWSTR(wide.as_ptr()), 0, &raw mut var.0, None, None) };
     if res.is_err() {
         return None;
     }
-    // SAFETY: `obj.Get` succeeded, so reading the `vt` discriminant of the initialized `VARIANT` union is valid.
-    let vt = unsafe { var.0.Anonymous.Anonymous.vt };
-    if vt == VT_EMPTY || vt == VT_NULL {
+    // SAFETY: `obj.Get` succeeded, so reading the `Anonymous` union of the initialized `VARIANT` is valid.
+    let inner = unsafe { &var.0.Anonymous.Anonymous };
+    if inner.vt == VT_EMPTY || inner.vt == VT_NULL {
         return None;
     }
     Some(var)
@@ -210,81 +210,90 @@ fn wmi_get_variant(obj: &IWbemClassObject, prop: &str) -> Option<VariantGuard> {
 
 fn wmi_get_bool(obj: &IWbemClassObject, prop: &str) -> Option<bool> {
     let var = wmi_get_variant(obj, prop)?;
-    // SAFETY: `var.0` is a valid `VARIANT` returned by `wmi_get_variant`, and each union field is accessed only after matching `vt`.
-    unsafe {
-        let vt = var.0.Anonymous.Anonymous.vt;
-        if vt == VT_BOOL {
-            Some(var.0.Anonymous.Anonymous.Anonymous.boolVal.as_bool())
-        } else if vt == VT_I4 {
-            Some(var.0.Anonymous.Anonymous.Anonymous.lVal != 0)
-        } else if vt == VT_UI1 {
-            Some(var.0.Anonymous.Anonymous.Anonymous.bVal != 0)
-        } else {
-            None
-        }
+    // SAFETY: `var.0` is an initialized `VARIANT` returned by `wmi_get_variant`.
+    let inner = unsafe { &var.0.Anonymous.Anonymous };
+    if inner.vt == VT_BOOL {
+        // SAFETY: `vt == VT_BOOL` guarantees `boolVal` is the active union field.
+        let b = unsafe { inner.Anonymous.boolVal };
+        Some(b.as_bool())
+    } else if inner.vt == VT_I4 {
+        // SAFETY: `vt == VT_I4` guarantees `lVal` is the active union field.
+        let v = unsafe { inner.Anonymous.lVal };
+        Some(v != 0)
+    } else if inner.vt == VT_UI1 {
+        // SAFETY: `vt == VT_UI1` guarantees `bVal` is the active union field.
+        let v = unsafe { inner.Anonymous.bVal };
+        Some(v != 0)
+    } else {
+        None
     }
 }
 
 fn wmi_get_u32(obj: &IWbemClassObject, prop: &str) -> Option<u32> {
     let var = wmi_get_variant(obj, prop)?;
-    // SAFETY: `var.0` is a valid `VARIANT` returned by `wmi_get_variant`, and each union field is read only when `vt` matches its type.
-    unsafe {
-        let vt = var.0.Anonymous.Anonymous.vt;
-        let u = &var.0.Anonymous.Anonymous.Anonymous;
-        if vt == VT_UI4 {
-            Some(u.ulVal)
-        } else if vt == VT_I4 {
-            Some(u.lVal as u32)
-        } else if vt == VT_UINT {
-            Some(u.uintVal)
-        } else if vt == VT_INT {
-            Some(u.intVal as u32)
-        } else if vt == VT_UI1 {
-            Some(u32::from(u.bVal))
-        } else if vt == VT_I1 {
-            u32::try_from(u.cVal).ok()
-        } else if vt == VT_UI2 {
-            Some(u32::from(u.uiVal))
-        } else if vt == VT_I2 {
-            u32::try_from(u.iVal).ok()
-        } else if vt == VT_UI8 {
-            u32::try_from(u.ullVal).ok()
-        } else if vt == VT_I8 {
-            u32::try_from(u.llVal).ok()
-        } else if vt == VT_BSTR {
-            let s = (*u.bstrVal).to_string();
-            s.trim().parse::<u32>().ok()
-        } else {
-            None
-        }
+    // SAFETY: `var.0` is an initialized `VARIANT` returned by `wmi_get_variant`.
+    let inner = unsafe { &var.0.Anonymous.Anonymous };
+    if inner.vt == VT_UI4 {
+        // SAFETY: `vt == VT_UI4` guarantees `ulVal` is active.
+        Some(unsafe { inner.Anonymous.ulVal })
+    } else if inner.vt == VT_I4 {
+        // SAFETY: `vt == VT_I4` guarantees `lVal` is active.
+        let v = unsafe { inner.Anonymous.lVal };
+        Some(v.cast_unsigned())
+    } else if inner.vt == VT_UINT {
+        // SAFETY: `vt == VT_UINT` guarantees `uintVal` is active.
+        Some(unsafe { inner.Anonymous.uintVal })
+    } else if inner.vt == VT_INT {
+        // SAFETY: `vt == VT_INT` guarantees `intVal` is active.
+        let v = unsafe { inner.Anonymous.intVal };
+        Some(v.cast_unsigned())
+    } else if inner.vt == VT_UI1 {
+        // SAFETY: `vt == VT_UI1` guarantees `bVal` is active.
+        Some(u32::from(unsafe { inner.Anonymous.bVal }))
+    } else if inner.vt == VT_I1 {
+        // SAFETY: `vt == VT_I1` guarantees `cVal` is active.
+        u32::try_from(unsafe { inner.Anonymous.cVal }).ok()
+    } else if inner.vt == VT_UI2 {
+        // SAFETY: `vt == VT_UI2` guarantees `uiVal` is active.
+        Some(u32::from(unsafe { inner.Anonymous.uiVal }))
+    } else if inner.vt == VT_I2 {
+        // SAFETY: `vt == VT_I2` guarantees `iVal` is active.
+        u32::try_from(unsafe { inner.Anonymous.iVal }).ok()
+    } else if inner.vt == VT_UI8 {
+        // SAFETY: `vt == VT_UI8` guarantees `ullVal` is active.
+        u32::try_from(unsafe { inner.Anonymous.ullVal }).ok()
+    } else if inner.vt == VT_I8 {
+        // SAFETY: `vt == VT_I8` guarantees `llVal` is active.
+        u32::try_from(unsafe { inner.Anonymous.llVal }).ok()
+    } else if inner.vt == VT_BSTR {
+        // SAFETY: `vt == VT_BSTR` guarantees `bstrVal` is active.
+        let bptr = unsafe { &inner.Anonymous.bstrVal };
+        bptr.to_string().trim().parse::<u32>().ok()
+    } else {
+        None
     }
 }
 
 fn wmi_get_string(obj: &IWbemClassObject, prop: &str) -> Option<String> {
     let var = wmi_get_variant(obj, prop)?;
-    // SAFETY: `var.0` is a valid `VARIANT` returned by `wmi_get_variant`, and union fields `bstrVal`/`boolVal` are accessed only on matching `vt`.
-    unsafe {
-        let vt = var.0.Anonymous.Anonymous.vt;
-        if vt == VT_BSTR {
-            let s = (*var.0.Anonymous.Anonymous.Anonymous.bstrVal).to_string();
-            let trimmed = s.trim();
-            if trimmed.is_empty() {
-                None
-            } else {
-                Some(trimmed.to_string())
-            }
-        } else if vt == VT_BOOL {
-            Some(
-                if var.0.Anonymous.Anonymous.Anonymous.boolVal.as_bool() {
-                    "true"
-                } else {
-                    "false"
-                }
-                .to_string(),
-            )
-        } else {
+    // SAFETY: `var.0` is an initialized `VARIANT` returned by `wmi_get_variant`.
+    let inner = unsafe { &var.0.Anonymous.Anonymous };
+    if inner.vt == VT_BSTR {
+        // SAFETY: `vt == VT_BSTR` guarantees `bstrVal` is active.
+        let bptr = unsafe { &inner.Anonymous.bstrVal };
+        let s = bptr.to_string();
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
             None
+        } else {
+            Some(trimmed.to_string())
         }
+    } else if inner.vt == VT_BOOL {
+        // SAFETY: `vt == VT_BOOL` guarantees `boolVal` is active.
+        let b = unsafe { inner.Anonymous.boolVal };
+        Some(if b.as_bool() { "true" } else { "false" }.to_string())
+    } else {
+        None
     }
 }
 
@@ -292,89 +301,102 @@ fn wmi_get_string_array(obj: &IWbemClassObject, prop: &str) -> Vec<String> {
     let Some(var) = wmi_get_variant(obj, prop) else {
         return Vec::new();
     };
-    // SAFETY: `var.0` is a valid `VARIANT`; `parray` is verified non-null, 1-D, `VT_ARRAY | VT_BSTR` with matching element size, and locked via `SafeArrayAccessData` for `count` elements.
-    unsafe {
-        let vt = var.0.Anonymous.Anonymous.vt;
-        if (vt.0 & VT_ARRAY.0) == 0 || (vt.0 & VT_TYPEMASK.0) != VT_BSTR.0 {
-            if vt == VT_BSTR {
-                let s = (*var.0.Anonymous.Anonymous.Anonymous.bstrVal).to_string();
-                if !s.trim().is_empty() {
-                    return vec![s];
-                }
+    // SAFETY: `var.0` is an initialized `VARIANT` returned by `wmi_get_variant`.
+    let inner = unsafe { &var.0.Anonymous.Anonymous };
+    if (inner.vt.0 & VT_ARRAY.0) == 0 || (inner.vt.0 & VT_TYPEMASK.0) != VT_BSTR.0 {
+        if inner.vt == VT_BSTR {
+            // SAFETY: `vt == VT_BSTR` guarantees `bstrVal` is active.
+            let bptr = unsafe { &inner.Anonymous.bstrVal };
+            let s = bptr.to_string();
+            if !s.trim().is_empty() {
+                return vec![s];
             }
-            return Vec::new();
         }
-        let psa = var.0.Anonymous.Anonymous.Anonymous.parray;
-        if psa.is_null() || SafeArrayGetDim(psa) != 1 {
-            return Vec::new();
-        }
-        let Ok(lbound) = SafeArrayGetLBound(psa, 1) else {
-            return Vec::new();
-        };
-        let Ok(ubound) = SafeArrayGetUBound(psa, 1) else {
-            return Vec::new();
-        };
-        if ubound < lbound {
-            return Vec::new();
-        }
-        let count_i64 = i64::from(ubound) - i64::from(lbound) + 1;
-        let Ok(count) = usize::try_from(count_i64) else {
-            return Vec::new();
-        };
-        if SafeArrayGetElemsize(psa) as usize != std::mem::size_of::<ManuallyDrop<BSTR>>() {
-            return Vec::new();
-        }
-        let mut raw_ptr: *mut c_void = std::ptr::null_mut();
-        if SafeArrayAccessData(psa, &mut raw_ptr).is_err() || raw_ptr.is_null() {
-            return Vec::new();
-        }
-        let _guard = SafeArrayAccessGuard(psa);
-        let slice = std::slice::from_raw_parts(raw_ptr as *const ManuallyDrop<BSTR>, count);
-        slice
-            .iter()
-            .map(|b| (*b).to_string())
-            .filter(|s| !s.trim().is_empty())
-            .collect()
+        return Vec::new();
     }
+    // SAFETY: `vt` has `VT_ARRAY` set, so `parray` is the active union field.
+    let psa = unsafe { inner.Anonymous.parray };
+    // SAFETY: `psa` is either null (checked) or a valid `SAFEARRAY` owned by `var`.
+    if psa.is_null() || unsafe { SafeArrayGetDim(psa) } != 1 {
+        return Vec::new();
+    }
+    // SAFETY: `psa` is a non-null 1-D `SAFEARRAY`.
+    let Ok(lbound) = (unsafe { SafeArrayGetLBound(psa, 1) }) else {
+        return Vec::new();
+    };
+    // SAFETY: `psa` is a non-null 1-D `SAFEARRAY`.
+    let Ok(ubound) = (unsafe { SafeArrayGetUBound(psa, 1) }) else {
+        return Vec::new();
+    };
+    if ubound < lbound {
+        return Vec::new();
+    }
+    let count_i64 = i64::from(ubound) - i64::from(lbound) + 1;
+    let Ok(count) = usize::try_from(count_i64) else {
+        return Vec::new();
+    };
+    // SAFETY: `psa` is a valid `SAFEARRAY`.
+    let elem_size = unsafe { SafeArrayGetElemsize(psa) } as usize;
+    if elem_size != std::mem::size_of::<ManuallyDrop<BSTR>>() {
+        return Vec::new();
+    }
+    let mut raw_ptr: *mut c_void = std::ptr::null_mut();
+    // SAFETY: `psa` is valid and `raw_ptr` is a valid stack out-pointer.
+    if unsafe { SafeArrayAccessData(psa, &raw mut raw_ptr) }.is_err() || raw_ptr.is_null() {
+        return Vec::new();
+    }
+    let _guard = SafeArrayAccessGuard(psa);
+    // SAFETY: `psa` is locked (`_guard`), 1-D `VT_BSTR` with element size matching `ManuallyDrop<BSTR>`, and `count` elements.
+    let slice = unsafe { std::slice::from_raw_parts(raw_ptr.cast::<ManuallyDrop<BSTR>>(), count) };
+    slice
+        .iter()
+        .map(|b| (*b).to_string())
+        .filter(|s| !s.trim().is_empty())
+        .collect()
 }
 
 fn wmi_get_u8_array(obj: &IWbemClassObject, prop: &str) -> Vec<u8> {
     let Some(var) = wmi_get_variant(obj, prop) else {
         return Vec::new();
     };
-    // SAFETY: `var.0` is a valid `VARIANT`; `parray` is verified non-null, 1-D, `VT_ARRAY | VT_UI1` with 1-byte elements, and locked via `SafeArrayAccessData` for `count` bytes.
-    unsafe {
-        let vt = var.0.Anonymous.Anonymous.vt;
-        if (vt.0 & VT_ARRAY.0) == 0 || (vt.0 & VT_TYPEMASK.0) != VT_UI1.0 {
-            return Vec::new();
-        }
-        let psa = var.0.Anonymous.Anonymous.Anonymous.parray;
-        if psa.is_null() || SafeArrayGetDim(psa) != 1 {
-            return Vec::new();
-        }
-        let Ok(lbound) = SafeArrayGetLBound(psa, 1) else {
-            return Vec::new();
-        };
-        let Ok(ubound) = SafeArrayGetUBound(psa, 1) else {
-            return Vec::new();
-        };
-        if ubound < lbound {
-            return Vec::new();
-        }
-        let count_i64 = i64::from(ubound) - i64::from(lbound) + 1;
-        let Ok(count) = usize::try_from(count_i64) else {
-            return Vec::new();
-        };
-        if SafeArrayGetElemsize(psa) != 1 {
-            return Vec::new();
-        }
-        let mut raw_ptr: *mut c_void = std::ptr::null_mut();
-        if SafeArrayAccessData(psa, &mut raw_ptr).is_err() || raw_ptr.is_null() {
-            return Vec::new();
-        }
-        let _guard = SafeArrayAccessGuard(psa);
-        std::slice::from_raw_parts(raw_ptr as *const u8, count).to_vec()
+    // SAFETY: `var.0` is an initialized `VARIANT` returned by `wmi_get_variant`.
+    let inner = unsafe { &var.0.Anonymous.Anonymous };
+    if (inner.vt.0 & VT_ARRAY.0) == 0 || (inner.vt.0 & VT_TYPEMASK.0) != VT_UI1.0 {
+        return Vec::new();
     }
+    // SAFETY: `vt` has `VT_ARRAY` set, so `parray` is the active union field.
+    let psa = unsafe { inner.Anonymous.parray };
+    // SAFETY: `psa` is either null (checked) or a valid `SAFEARRAY` owned by `var`.
+    if psa.is_null() || unsafe { SafeArrayGetDim(psa) } != 1 {
+        return Vec::new();
+    }
+    // SAFETY: `psa` is a non-null 1-D `SAFEARRAY`.
+    let Ok(lbound) = (unsafe { SafeArrayGetLBound(psa, 1) }) else {
+        return Vec::new();
+    };
+    // SAFETY: `psa` is a non-null 1-D `SAFEARRAY`.
+    let Ok(ubound) = (unsafe { SafeArrayGetUBound(psa, 1) }) else {
+        return Vec::new();
+    };
+    if ubound < lbound {
+        return Vec::new();
+    }
+    let count_i64 = i64::from(ubound) - i64::from(lbound) + 1;
+    let Ok(count) = usize::try_from(count_i64) else {
+        return Vec::new();
+    };
+    // SAFETY: `psa` is a valid `SAFEARRAY`.
+    if unsafe { SafeArrayGetElemsize(psa) } != 1 {
+        return Vec::new();
+    }
+    let mut raw_ptr: *mut c_void = std::ptr::null_mut();
+    // SAFETY: `psa` is valid and `raw_ptr` is a valid stack out-pointer.
+    if unsafe { SafeArrayAccessData(psa, &raw mut raw_ptr) }.is_err() || raw_ptr.is_null() {
+        return Vec::new();
+    }
+    let _guard = SafeArrayAccessGuard(psa);
+    // SAFETY: `psa` is locked (`_guard`), 1-D `VT_UI1` with 1-byte elements, and `count` bytes.
+    unsafe { std::slice::from_raw_parts(raw_ptr.cast::<u8>(), count) }.to_vec()
 }
 
 /// Collects live Windows Update history via read-only WUA COM (`IUpdateSession` -> `IUpdateSearcher::QueryHistory`).

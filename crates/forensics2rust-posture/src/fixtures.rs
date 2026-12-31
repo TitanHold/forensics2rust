@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![allow(clippy::cast_possible_truncation)]
 
 //! Deterministic synthetic binary & JSON fixtures for 100% offline testing of all 4
 //! `forensics2rust-posture` tools (`posture.updates`, `posture.full_updates`,

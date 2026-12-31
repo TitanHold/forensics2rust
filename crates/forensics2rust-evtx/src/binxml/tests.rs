@@ -1,3 +1,5 @@
+#![allow(clippy::cast_possible_truncation)]
+
 use super::*;
 
 fn write_name_struct(buf: &mut [u8], pos: usize, name: &str) -> (u32, usize) {

@@ -1,3 +1,5 @@
+#![allow(clippy::cast_possible_truncation)]
+
 use crate::ese::header::compute_header_xor32_checksum;
 use crate::ese::page::PageFlags;
 

@@ -398,7 +398,7 @@ pub fn parse_catalog(
                     columns_by_objid.entry(objid_table).or_default().push(EseColumnSchema {
                         id: col_id,
                         name,
-                        col_type: JetColType::from_u16(coltyp_or_pgno as u16),
+                        col_type: JetColType::from_u16(u16::try_from(coltyp_or_pgno & 0xFFFF).unwrap_or(0)),
                         max_size: space_usage,
                         flags,
                         codepage: locale,

@@ -1,3 +1,5 @@
+#![allow(clippy::cast_possible_truncation)]
+
 use super::*;
 
 fn encode_multi_value_payload_with_sep(elements: &[(&[u8], bool)]) -> Vec<u8> {

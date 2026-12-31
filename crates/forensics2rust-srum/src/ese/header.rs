@@ -1,7 +1,24 @@
 use forensics2rust_core::{DiagnosticWarning, ForensicError, WarningSeverity};
+use zerocopy::little_endian::U32;
+use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 pub const ESE_SIGNATURE: u32 = 0x89AB_CDEF;
 pub const ESE_MIN_HEADER_LEN: usize = 668;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
+pub struct EseHeaderRaw {
+    pub checksum: U32,
+    pub signature: U32,
+    pub format_version: U32,
+    pub file_type: U32,
+    pub _reserved_10: [u8; 36],
+    pub database_state: U32,
+    pub _reserved_38: [u8; 176],
+    pub format_revision: U32,
+    pub page_size: U32,
+    pub repair_count: U32,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DatabaseState {
@@ -89,8 +106,11 @@ fn try_parse_header_at(slice: &[u8]) -> Result<EseHeader, ForensicError> {
         ));
     }
 
-    let checksum = u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]);
-    let signature = u32::from_le_bytes([slice[4], slice[5], slice[6], slice[7]]);
+    let (raw, _) = EseHeaderRaw::ref_from_prefix(slice)
+        .map_err(|_| ForensicError::parse("ESE header", "failed to map ESE header bytes"))?;
+
+    let checksum = raw.checksum.get();
+    let signature = raw.signature.get();
     if signature != ESE_SIGNATURE {
         return Err(ForensicError::parse(
             "ESE header",
@@ -98,12 +118,11 @@ fn try_parse_header_at(slice: &[u8]) -> Result<EseHeader, ForensicError> {
         ));
     }
 
-    let format_version = u32::from_le_bytes([slice[8], slice[9], slice[10], slice[11]]);
-    let file_type = u32::from_le_bytes([slice[12], slice[13], slice[14], slice[15]]);
-    let database_state =
-        DatabaseState::from_u32(u32::from_le_bytes([slice[0x34], slice[0x35], slice[0x36], slice[0x37]]));
-    let format_revision = u32::from_le_bytes([slice[0xE8], slice[0xE9], slice[0xEA], slice[0xEB]]);
-    let raw_page_size = u32::from_le_bytes([slice[0xEC], slice[0xED], slice[0xEE], slice[0xEF]]);
+    let format_version = raw.format_version.get();
+    let file_type = raw.file_type.get();
+    let database_state = DatabaseState::from_u32(raw.database_state.get());
+    let format_revision = raw.format_revision.get();
+    let raw_page_size = raw.page_size.get();
     let page_size = if raw_page_size == 0 { 4096 } else { raw_page_size };
 
     if !is_valid_page_size(page_size) {
@@ -113,7 +132,7 @@ fn try_parse_header_at(slice: &[u8]) -> Result<EseHeader, ForensicError> {
         ));
     }
 
-    let repair_count = u32::from_le_bytes([slice[0xF0], slice[0xF1], slice[0xF2], slice[0xF3]]);
+    let repair_count = raw.repair_count.get();
     let computed_xor = compute_header_xor32_checksum(&slice[..ESE_MIN_HEADER_LEN]);
     let checksum_valid = computed_xor == checksum;
 
@@ -183,7 +202,8 @@ pub fn parse_database_header(data: &[u8]) -> Result<(EseHeader, Vec<DiagnosticWa
         }
     };
 
-    header.total_logical_pages = (data.len() / header.page_size as usize).saturating_sub(2) as u32;
+    header.total_logical_pages =
+        u32::try_from((data.len() / header.page_size as usize).saturating_sub(2)).unwrap_or(u32::MAX);
 
     if !header.checksum_valid {
         warnings.push(DiagnosticWarning {

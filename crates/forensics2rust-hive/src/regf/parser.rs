@@ -2,8 +2,12 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use forensics2rust_core::{ForensicError, filetime_to_utc, read_utf16_le, read_utf16_le_nul};
+use zerocopy::FromBytes;
 
-use super::{KEY_COMP_NAME, RecoveredKey, RegKeyNode, RegValue, RegValueData, RegfHeader, RegfHive, VALUE_COMP_NAME};
+use super::{
+    HbinHeaderRaw, KEY_COMP_NAME, RecoveredKey, RegKeyNode, RegValue, RegValueData, RegfBaseBlockRaw, RegfHeader,
+    RegfHive, VALUE_COMP_NAME,
+};
 
 pub const HBIN_START: usize = 0x1000;
 pub const MAX_KEY_DEPTH: usize = 512;
@@ -162,14 +166,18 @@ fn parse_header(bytes: &[u8], tolerant: bool, diagnostics: &mut Vec<String>) -> 
         });
     }
 
-    let sig_valid = &bytes[0..4] == b"regf";
+    let Ok((hdr_raw, _)) = RegfBaseBlockRaw::ref_from_prefix(bytes) else {
+        return Err(ForensicError::parse("regf", "base block shorter than 512-byte header"));
+    };
+
+    let sig_valid = &hdr_raw.signature == b"regf";
     if !sig_valid {
         if !tolerant {
             return Err(ForensicError::parse(
                 "regf",
                 format!(
                     "invalid regf signature: {:02x} {:02x} {:02x} {:02x}",
-                    bytes[0], bytes[1], bytes[2], bytes[3]
+                    hdr_raw.signature[0], hdr_raw.signature[1], hdr_raw.signature[2], hdr_raw.signature[3]
                 ),
             ));
         }
@@ -183,25 +191,25 @@ fn parse_header(bytes: &[u8], tolerant: bool, diagnostics: &mut Vec<String>) -> 
         diagnostics.push("invalid regf base block signature; continuing tolerant hbin scan".to_owned());
     }
 
-    let primary_seq = read_u32_le(bytes, 0x04).unwrap_or(0);
-    let secondary_seq = read_u32_le(bytes, 0x08).unwrap_or(0);
+    let primary_seq = hdr_raw.primary_seq.get();
+    let secondary_seq = hdr_raw.secondary_seq.get();
     let is_dirty = primary_seq != secondary_seq;
     if is_dirty {
         diagnostics.push(format!(
             "dirty hive detected: primary_seq ({primary_seq}) != secondary_seq ({secondary_seq})"
         ));
     }
-    let timestamp_raw = read_u64_le(bytes, 0x0C).unwrap_or(0);
+    let timestamp_raw = hdr_raw.last_written_filetime.get();
     let last_written = filetime_to_utc(timestamp_raw);
-    let major_version = read_u32_le(bytes, 0x14).unwrap_or(0);
-    let minor_version = read_u32_le(bytes, 0x18).unwrap_or(0);
-    let file_type = read_u32_le(bytes, 0x1C).unwrap_or(0);
-    let file_format = read_u32_le(bytes, 0x20).unwrap_or(0);
-    let root_cell_offset = read_u32_le(bytes, 0x24).unwrap_or(u32::MAX);
-    let hive_bins_data_size = read_u32_le(bytes, 0x28).unwrap_or(0);
-    let clustering_factor = read_u32_le(bytes, 0x2C).unwrap_or(0);
-    let file_name = read_utf16_le_nul(&bytes[0x30..0x70]);
-    let checksum_stored = read_u32_le(bytes, 0x1FC).unwrap_or(0);
+    let major_version = hdr_raw.major_version.get();
+    let minor_version = hdr_raw.minor_version.get();
+    let file_type = hdr_raw.file_type.get();
+    let file_format = hdr_raw.file_format.get();
+    let root_cell_offset = hdr_raw.root_cell_offset.get();
+    let hive_bins_data_size = hdr_raw.hive_bins_data_size.get();
+    let clustering_factor = hdr_raw.clustering_factor.get();
+    let file_name = read_utf16_le_nul(&hdr_raw.file_name_utf16);
+    let checksum_stored = hdr_raw.checksum.get();
     let checksum_computed = compute_regf_checksum(&bytes[..HBIN_START]);
     let checksum_valid = sig_valid && checksum_stored == checksum_computed;
     if sig_valid && !checksum_valid {
@@ -720,7 +728,10 @@ fn carve_hbin_cells(
 
     let mut pos = HBIN_START;
     while pos + 0x20 <= scan_limit {
-        if &bytes[pos..pos + 4] != b"hbin" {
+        let Ok((hbin_raw, _)) = HbinHeaderRaw::ref_from_prefix(&bytes[pos..scan_limit]) else {
+            break;
+        };
+        if &hbin_raw.signature != b"hbin" {
             if tolerant {
                 diagnostics.push(format!("missing hbin signature at 0x{pos:x}; scanning forward"));
                 pos = pos.saturating_add(0x1000);
@@ -731,7 +742,7 @@ fn carve_hbin_cells(
             }
         }
 
-        let bin_size = read_u32_le(bytes, pos + 0x08).unwrap_or(0) as usize;
+        let bin_size = hbin_raw.size.get() as usize;
         let bin_end = if bin_size < 0x20 || !bin_size.is_multiple_of(4096) {
             diagnostics.push(format!("invalid hbin size {bin_size} at 0x{pos:x}"));
             if tolerant {
@@ -770,7 +781,7 @@ fn carve_hbin_cells(
                 break;
             };
 
-            let rel_offset = (cell_pos - HBIN_START) as u32;
+            let rel_offset = u32::try_from(cell_pos - HBIN_START).unwrap_or(u32::MAX);
             let payload = &bytes[cell_pos + 4..cell_end];
 
             if !allocated {
@@ -778,7 +789,7 @@ fn carve_hbin_cells(
                 let mut inner = 0usize;
                 while inner + 0x4C <= payload.len() {
                     if &payload[inner..inner + 2] == b"nk" {
-                        let sub_rel = rel_offset.saturating_add(inner as u32);
+                        let sub_rel = rel_offset.saturating_add(u32::try_from(inner).unwrap_or(u32::MAX));
                         if !reachable_nk_offsets.contains(&sub_rel)
                             && seen_offsets.insert(sub_rel)
                             && let Some((nk, values, reason)) = try_carve_nk(
@@ -944,6 +955,7 @@ pub(crate) fn parse_regf_bytes(bytes: &[u8], tolerant: bool) -> Result<RegfHive,
 }
 
 #[cfg(test)]
+#[allow(clippy::cast_possible_truncation)]
 mod oom_guard_tests {
     use super::*;
 
