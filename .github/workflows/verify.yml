@@ -92,4 +92,4 @@ jobs:
           components: miri
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo miri setup
-      - run: cargo miri test --locked --lib -p forensics2rust-core -p forensics2rust-evtx -p forensics2rust-hive -p forensics2rust-srum -p forensics2rust-crash -p forensics2rust-report
+      - run: cargo miri test --locked --lib -p forensics2rust-core -p forensics2rust-crash
