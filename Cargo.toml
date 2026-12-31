@@ -11,7 +11,6 @@ members = [
     "crates/forensics2rust-report",
     "crates/forensics2rust-mcp",
     "crates/forensics2rust-cli",
-    "crates/forensics2rust-win32",
     "crates/forensics2rust-iced",
 ]
 
@@ -49,7 +48,6 @@ forensics2rust-mcp = { path = "crates/forensics2rust-mcp" }
 # Shared GUAP Phase 0 foundation crates (relative from forensics2rust/Cargo.toml)
 guap-table = { path = "../guap-kit/crates/guap-table" }
 guap-export = { path = "../guap-kit/crates/guap-export" }
-guap-gui-win32 = { path = "../guap-kit/crates/guap-gui-win32" }
 guap-gui-iced = { path = "../guap-kit/crates/guap-gui-iced" }
 guap-mcp = { path = "../guap-kit/crates/guap-mcp" }
 
@@ -67,7 +65,6 @@ walkdir = "2.5"
 tempfile = "3.27"
 rusqlite = { version = "0.43", features = ["bundled"] }
 csv = "1.4"
-dirs = "7.0"
 flate2 = "1.1"
 crc32fast = "1.5"
 hex = "0.4"
@@ -83,9 +80,8 @@ rfd = "0.18"
 arboard = "3.7"
 ctrlc = "3.5"
 
-# Windows OS APIs & build resource embedding (verified offline)
+# Windows OS APIs (verified offline)
 windows = "0.62"
-embed-resource = "3.0"
 
 [profile.dev.package.clap]
 opt-level = 2

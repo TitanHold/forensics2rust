@@ -208,9 +208,9 @@ pub enum Commands {
         #[arg(long)]
         dry_run_only: bool,
     },
-    /// Launch the native Win32 (forensics2rust-win32) or Iced (forensics2rust-iced) GUI
+    /// Launch the cross-platform Iced GUI (`forensics2rust-iced`)
     Gui {
-        /// Launch the cross-platform Iced GUI instead of native Win32
+        /// Compatibility flag (Iced is now the default GUI on all platforms)
         #[arg(long)]
         iced: bool,
         /// Initial tool ID to select on startup (e.g. evtx.all)
@@ -1100,7 +1100,6 @@ fn run_diag<W: Write>(cli: &Cli, as_json: bool, out: &mut W) -> Result<()> {
             "exists": source_exists,
             "is_dir": source_is_dir,
         },
-        "win32_binary_found": find_sibling_binary("forensics2rust-win32").is_some(),
         "iced_binary_found": find_sibling_binary("forensics2rust-iced").is_some(),
     });
 
@@ -1120,8 +1119,7 @@ fn run_diag<W: Write>(cli: &Cli, as_json: bool, out: &mut W) -> Result<()> {
         writeln!(out, "  Source          : {} (exists={source_exists})", source.label())?;
         writeln!(
             out,
-            "  GUI Binaries    : win32={}, iced={}",
-            find_sibling_binary("forensics2rust-win32").is_some(),
+            "  GUI Binary      : iced={}",
             find_sibling_binary("forensics2rust-iced").is_some()
         )?;
     }
@@ -1170,12 +1168,8 @@ fn find_sibling_binary(name: &str) -> Option<PathBuf> {
     None
 }
 
-fn launch_gui(iced: bool, source: Option<&Path>, tool: Option<&str>, light: bool) -> Result<()> {
-    let target = if iced || !cfg!(windows) {
-        "forensics2rust-iced"
-    } else {
-        "forensics2rust-win32"
-    };
+fn launch_gui(_iced: bool, source: Option<&Path>, tool: Option<&str>, light: bool) -> Result<()> {
+    let target = "forensics2rust-iced";
 
     let binary = find_sibling_binary(target)
         .with_context(|| format!("could not locate GUI executable '{target}' next to forensics2rust or on PATH"))?;

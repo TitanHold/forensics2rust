@@ -4,8 +4,8 @@ Part of the **GUAP** Ecosystem (`guap.ca`) • [**Project Hub & Web Documentatio
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![Rust: 2024](https://img.shields.io/badge/Rust-2024%20(1.92%2B)-orange.svg)](Cargo.toml)
-[![Workspace: 12 Crates](https://img.shields.io/badge/Workspace-12%20Crates-emerald.svg)](Cargo.toml)
-[![GUI: WinSafe Win32 + Iced 0.14](https://img.shields.io/badge/GUI-WinSafe%20Win32%20%2B%20Iced%200.14-cyan.svg)](crates/forensics2rust-win32)
+[![Workspace: 11 Crates](https://img.shields.io/badge/Workspace-11%20Crates-emerald.svg)](Cargo.toml)
+[![GUI: Iced 0.14 (tiny-skia)](https://img.shields.io/badge/GUI-Iced%200.14%20(tiny--skia)-cyan.svg)](crates/forensics2rust-iced)
 [![MCP: stdio JSON-RPC](https://img.shields.io/badge/MCP-stdio%20JSON--RPC%202.0-purple.svg)](crates/forensics2rust-mcp)
 
 > [!WARNING]
@@ -20,16 +20,15 @@ Ready-to-submit **WinGet** & **Linux Homebrew** manifests live in [`packaging/`]
 
 - **Initial v1 Alpha Release (`2026.12.20-4e17`)**: [Forensics2Rust v1 Alpha (2026.12.20-4e17)](https://github.com/TitanHold/forensics2rust/releases/tag/2026.12.20-4e17) *(Windows `x86_64` static CRT + Linux `x86_64`; clean-OS Windows Sandbox verified in `gate-20261215092540`)*.
 
-| Native Win32 (`forensics2rust-win32.exe`) | Cross-Platform Iced 0.14 (`forensics2rust-iced`) |
-| :---: | :---: |
-| ![forensics2rust Win32 GUI](docs/screenshots/forensics2rust-win32.png) | ![forensics2rust Iced GUI](docs/screenshots/forensics2rust-iced.png) |
+| Cross-Platform Iced 0.14 (`forensics2rust-iced`) |
+| :---: |
+| ![forensics2rust Iced GUI](docs/screenshots/forensics2rust-iced.png) |
 <!-- GUAP-ALPHA-END -->
 
-**`forensics2rust`** is a 100% pure-Rust, **strictly read-only 45-tool Windows Digital Forensics and Incident Response (DFIR) suite** built on [`guap-kit`](https://github.com/TitanHold/guap-kit). It unifies EVTX Event Log parsing, live and offline Registry hive (`regf`/`hbin`) analysis, ESE `SRUDB.dat` telemetry, execution/shell/USB/VSS artifacts, Minidump (`MDMP`) / WER crash triage, and Windows Update/Defender/SecurityCenter2 posture in four cohesive interfaces:
-1. **`forensics2rust-win32`** (**WinSafe `0.0.29`**) — Native zero-GPU Win32 virtual list console (`LVS_OWNERDATA`, ComCtl v6, Per-Monitor DPI v2) safe over RDP and elevated DFIR triage sessions.
-2. **`forensics2rust-iced`** (**Iced `0.14`**) — Cross-platform retained-mode GUI (`tiny-skia` pure-Rust software renderer) for offline artifact triage on Windows and Linux.
-3. **`forensics2rust`** — Unified `clap` CLI exposing all 45 read-only subcommands, `GuapQuery` filtering (`--filter` / `--query`), `diff`, multi-table `export` bundles, and `diag`.
-4. **`forensics2rust-mcp`** — Strictly read-only JSON-RPC 2.0 (`2024-11-05`) `stdio` MCP server exposing all 45 `TableProvider` tools (`readOnlyHint: true`, `destructiveHint: false`), enforcing pre-execution JSON Schema validation (`-32602` after `-32003` policy checks; dynamic `srum.db` columns and union `query`/`sort` schemas) and advertising `capabilities.experimental.guapRollback = true` while permanently failing `guap/rollback` closed with `-32003` under `ReadOnlyOnly` posture.
+**`forensics2rust`** is a 100% pure-Rust, **strictly read-only 45-tool Windows Digital Forensics and Incident Response (DFIR) suite** built on [`guap-kit`](https://github.com/TitanHold/guap-kit). It unifies EVTX Event Log parsing, live and offline Registry hive (`regf`/`hbin`) analysis, ESE `SRUDB.dat` telemetry, execution/shell/USB/VSS artifacts, Minidump (`MDMP`) / WER crash triage, and Windows Update/Defender/SecurityCenter2 posture in three cohesive interfaces:
+1. **`forensics2rust-iced`** (**Iced `0.14`**) — Cross-platform retained-mode GUI (`tiny-skia` pure-Rust software renderer) for live and offline artifact triage on Windows (including RDP and elevated DFIR sessions) and Linux.
+2. **`forensics2rust`** — Unified `clap` CLI exposing all 45 read-only subcommands, `GuapQuery` filtering (`--filter` / `--query`), `diff`, multi-table `export` bundles, and `diag`.
+3. **`forensics2rust-mcp`** — Strictly read-only JSON-RPC 2.0 (`2024-11-05`) `stdio` MCP server exposing all 45 `TableProvider` tools (`readOnlyHint: true`, `destructiveHint: false`), enforcing pre-execution JSON Schema validation (`-32602` after `-32003` policy checks; dynamic `srum.db` columns and union `query`/`sort` schemas) and advertising `capabilities.experimental.guapRollback = true` while permanently failing `guap/rollback` closed with `-32003` under `ReadOnlyOnly` posture.
 
 ---
 
@@ -55,11 +54,11 @@ Ready-to-submit **WinGet** & **Linux Homebrew** manifests live in [`packaging/`]
 
 ---
 
-## Workspace Architecture (12 Crates)
+## Workspace Architecture (11 Crates)
 
 ```text
 forensics2rust/
-├── Cargo.toml                            # Workspace root (12 crates, edition 2024, resolver 2, Apache-2.0)
+├── Cargo.toml                            # Workspace root (11 crates, edition 2024, resolver 2, Apache-2.0)
 ├── deny.toml                             # cargo-deny v2 security & license policy
 ├── mcp.json / smithery.yaml              # Standard MCP & Smithery manifests (45 tools)
 ├── metadata.json                         # Machine-readable suite & capability metadata
@@ -75,7 +74,6 @@ forensics2rust/
     ├── forensics2rust-report/            # 7-format exporter (guap-export) + SHA-256/512 Merkle custody_manifest.json
     ├── forensics2rust-mcp/               # Strictly read-only JSON-RPC 2.0 stdio MCP server (`forensics2rust-mcp`)
     ├── forensics2rust-cli/               # Unified CLI (`forensics2rust`)
-    ├── forensics2rust-win32/             # Native zero-GPU Win32 virtual-list console (`forensics2rust-win32`)
     └── forensics2rust-iced/              # Cross-platform Iced 0.14 data-grid console (`forensics2rust-iced`)
 ```
 
@@ -150,7 +148,7 @@ forensics2rust/
 
 ---
 
-## Usage Examples (CLI, MCP & Dual GUI)
+## Usage Examples (CLI, MCP & Iced GUI)
 
 ```powershell
 # List all 45 read-only DFIR tools & inspect host elevation / artifact readiness
@@ -175,9 +173,9 @@ forensics2rust --source .\evidence --format json --out .\bundle export --categor
 forensics2rust mcp --tools
 forensics2rust mcp
 
-# Launch dual desktop GUIs
+# Launch cross-platform Iced desktop GUI
 forensics2rust gui --source .\evidence --tool evtx.all
-forensics2rust gui --iced --source .\evidence --tool artifacts.prefetch
+forensics2rust gui --source .\evidence --tool artifacts.prefetch
 ```
 
 ### MCP Client Configuration (`mcp.json`)
@@ -210,7 +208,6 @@ cargo build --workspace --release --offline --locked
 
 Emitted binaries in `target/release/`:
 - `forensics2rust.exe` — Unified 45-tool DFIR CLI
-- `forensics2rust-win32.exe` — Native zero-GPU Win32 virtual list console
 - `forensics2rust-iced.exe` — Cross-platform Iced `0.14` console
 - `forensics2rust-mcp.exe` — Strictly read-only MCP JSON-RPC 2.0 stdio server
 
@@ -222,7 +219,7 @@ Browse the full [`forensics2rust` Project Wiki](https://github.com/TitanHold/for
 - [Architecture](https://github.com/TitanHold/forensics2rust/wiki/Architecture)
 - [Forensic Parsers & 45-Tool Matrix](https://github.com/TitanHold/forensics2rust/wiki/Forensic-Parsers-and-45-Tool-Matrix)
 - [CLI Reference](https://github.com/TitanHold/forensics2rust/wiki/CLI-Reference)
-- [Dual-GUI Guide (Win32 & Iced)](https://github.com/TitanHold/forensics2rust/wiki/Dual-GUI-Guide)
+- [GUI Guide (Iced)](https://github.com/TitanHold/forensics2rust/wiki/Dual-GUI-Guide)
 - [GUI Framework Decision & Comparison](https://github.com/TitanHold/forensics2rust/wiki/GUI-Framework-Decision-and-Comparison)
 - [MCP Server Guide](https://github.com/TitanHold/forensics2rust/wiki/MCP-Server-Guide)
 - [Reports & Forensic Exports](https://github.com/TitanHold/forensics2rust/wiki/Reports-and-Forensic-Exports)
