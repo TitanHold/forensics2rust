@@ -338,7 +338,7 @@ fn order_map_from_mrulist_ex(node: &RegNode) -> BTreeMap<String, u32> {
     let mut map = BTreeMap::new();
     if let Some(mru_val) = node.value("MRUListEx") {
         for (order_idx, entry_id) in decode_mrulist_ex(&mru_val.raw_bytes).into_iter().enumerate() {
-            map.insert(entry_id.to_string(), order_idx as u32);
+            map.insert(entry_id.to_string(), u32::try_from(order_idx).unwrap_or(u32::MAX));
         }
     }
     map

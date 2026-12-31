@@ -151,7 +151,7 @@ pub fn parse_record(
         }
         let mut prev_end = 0usize;
         for i in 0..var_count {
-            let fid = 128 + i as u16;
+            let fid = 128u16.saturating_add(u16::try_from(i).unwrap_or(u16::MAX));
             let pos = cb_var_data_offset + i * 2;
             let raw = u16::from_le_bytes([payload[pos], payload[pos + 1]]);
             let is_null = (raw & 0x8000) != 0;

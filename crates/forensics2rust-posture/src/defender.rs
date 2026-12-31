@@ -300,7 +300,7 @@ pub fn correlate_defender_snapshots(
     }
 
     let gpo_overrides = reg.as_ref().map(|r| r.gpo_overrides.clone()).unwrap_or_default();
-    let gpo_override_count = gpo_overrides.len() as u32;
+    let gpo_override_count = u32::try_from(gpo_overrides.len()).unwrap_or(u32::MAX);
 
     let am_service_enabled = wmi
         .as_ref()

@@ -187,7 +187,7 @@ fn regf_parses_all_value_types_subkey_lists_and_big_data_db() {
     assert_eq!(uni.value("Привет").and_then(|v| v.data.as_str()), Some("Мир"));
 
     // Multi-hbin + db big data (> 16344 bytes) + ri -> li subkey list
-    let big_blob: Vec<u8> = (0..20_000usize).map(|i| (i % 251) as u8).collect();
+    let big_blob: Vec<u8> = (0..20_000usize).map(|i| u8::try_from(i % 251).unwrap()).collect();
     let mut multi = RegfBuilder::new("BIGROOT");
     multi.set_root_list_kind(SubkeyListKind::Ri);
     for i in 0..8 {

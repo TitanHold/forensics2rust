@@ -103,7 +103,7 @@ pub fn decompress_mam(input: &[u8]) -> Result<Vec<u8>, ForensicError> {
         for (bits, &cnt) in bl_count.iter().enumerate().skip(1) {
             kraft_sum = kraft_sum.saturating_add(cnt << (MAX_BITS - bits));
         }
-        if kraft_sum > TABLE_SIZE as u32 {
+        if kraft_sum > u32::try_from(TABLE_SIZE).unwrap_or(u32::MAX) {
             return Err(ForensicError::parse(
                 "XCA",
                 format!("invalid Huffman code lengths (Kraft sum {kraft_sum} > {TABLE_SIZE})"),
@@ -135,7 +135,7 @@ pub fn decompress_mam(input: &[u8]) -> Result<Vec<u8>, ForensicError> {
                 return Err(ForensicError::parse("XCA", "Huffman table index overflow"));
             }
             for slot in 0..span {
-                table_sym[base + slot] = sym as u16;
+                table_sym[base + slot] = u16::try_from(sym).unwrap_or(u16::MAX);
                 table_len[base + slot] = len;
             }
         }
@@ -182,11 +182,11 @@ pub fn decompress_mam(input: &[u8]) -> Result<Vec<u8>, ForensicError> {
             consume(len, &mut bits_buf, &mut bits_avail, &mut real_bits, &mut pos);
 
             if sym < 256 {
-                out.push(sym as u8);
+                out.push(u8::try_from(sym).unwrap_or(0));
             } else {
                 let m = sym - 256;
                 let mut match_len = usize::from(m & 0x0F);
-                let dist_bits = (m >> 4) as u8;
+                let dist_bits = u8::try_from(m >> 4).unwrap_or(0);
 
                 if match_len == 15 {
                     if pos >= input.len() {
@@ -278,6 +278,7 @@ pub fn decompress_mam(input: &[u8]) -> Result<Vec<u8>, ForensicError> {
 }
 
 #[cfg(test)]
+#[allow(clippy::cast_possible_truncation)]
 pub(crate) mod test_encoder {
     use forensics2rust_core::crc32_ieee;
 

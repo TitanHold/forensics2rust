@@ -220,9 +220,9 @@ where
     let mut buf: Vec<u64> = vec![0u64; 64]; // 512 bytes, 8-byte aligned
     let mut used = 0u32;
     let first = call(
-        (buf.len() * 8) as u32,
+        u32::try_from(buf.len() * 8).unwrap_or(u32::MAX),
         buf.as_mut_ptr().cast::<EVT_VARIANT>(),
-        &mut used,
+        &raw mut used,
     );
     if let Err(ref err) = first
         && (is_win_code(err, ERROR_INSUFFICIENT_BUFFER) || is_win_code(err, ERROR_MORE_DATA))
@@ -238,9 +238,9 @@ where
         let needed_u64 = used_bytes.div_ceil(8).max(buf.len().saturating_mul(2)).min(max_u64);
         buf.resize(needed_u64, 0);
         call(
-            (buf.len() * 8) as u32,
+            u32::try_from(buf.len() * 8).unwrap_or(u32::MAX),
             buf.as_mut_ptr().cast::<EVT_VARIANT>(),
-            &mut used,
+            &raw mut used,
         )?;
     } else {
         first?;
@@ -405,7 +405,15 @@ fn query_single_channel(
         let batch_cap = (max_records - records.len()).min(raw_handles.len());
         let mut returned = 0u32;
         // SAFETY: `q_guard` is valid and `raw_handles[..batch_cap]` is writable.
-        let next_res = unsafe { EvtNext(q_guard.raw(), &mut raw_handles[..batch_cap], 5_000, 0, &mut returned) };
+        let next_res = unsafe {
+            EvtNext(
+                q_guard.raw(),
+                &mut raw_handles[..batch_cap],
+                5_000,
+                0,
+                &raw mut returned,
+            )
+        };
         if let Err(err) = next_res {
             if is_win_code(&err, ERROR_NO_MORE_ITEMS) {
                 break;
@@ -451,7 +459,7 @@ fn query_single_channel(
 fn render_event_xml(evt: EVT_HANDLE, render_buf: &mut Vec<u16>, channel: &str) -> Result<String, ForensicError> {
     let mut used_bytes = 0u32;
     let mut prop_count = 0u32;
-    let buf_bytes = (render_buf.len() * 2) as u32;
+    let buf_bytes = u32::try_from(render_buf.len() * 2).unwrap_or(u32::MAX);
 
     // SAFETY: `evt` is a valid event handle and `render_buf` has `buf_bytes` writable bytes.
     let first = unsafe {
@@ -461,8 +469,8 @@ fn render_event_xml(evt: EVT_HANDLE, render_buf: &mut Vec<u16>, channel: &str) -
             EvtRenderEventXml.0,
             buf_bytes,
             Some(render_buf.as_mut_ptr().cast::<c_void>()),
-            &mut used_bytes,
-            &mut prop_count,
+            &raw mut used_bytes,
+            &raw mut prop_count,
         )
     };
 
@@ -470,7 +478,7 @@ fn render_event_xml(evt: EVT_HANDLE, render_buf: &mut Vec<u16>, channel: &str) -
         if is_win_code(&err, ERROR_INSUFFICIENT_BUFFER) {
             let needed_u16 = (used_bytes as usize).div_ceil(2).max(render_buf.len() * 2);
             render_buf.resize(needed_u16, 0);
-            let new_bytes = (render_buf.len() * 2) as u32;
+            let new_bytes = u32::try_from(render_buf.len() * 2).unwrap_or(u32::MAX);
             // SAFETY: `render_buf` was resized to hold `used_bytes`.
             unsafe {
                 EvtRender(
@@ -479,8 +487,8 @@ fn render_event_xml(evt: EVT_HANDLE, render_buf: &mut Vec<u16>, channel: &str) -
                     EvtRenderEventXml.0,
                     new_bytes,
                     Some(render_buf.as_mut_ptr().cast::<c_void>()),
-                    &mut used_bytes,
-                    &mut prop_count,
+                    &raw mut used_bytes,
+                    &raw mut prop_count,
                 )
             }
             .map_err(|e| map_win_error(channel, e))?;
@@ -519,7 +527,7 @@ fn try_format_event_message(
             None,
             EvtFormatMessageEvent.0,
             Some(&mut msg_buf),
-            &mut used,
+            &raw mut used,
         )
     };
     if let Err(ref err) = res
@@ -535,7 +543,7 @@ fn try_format_event_message(
                 None,
                 EvtFormatMessageEvent.0,
                 Some(&mut msg_buf),
-                &mut used,
+                &raw mut used,
             )
         }
         .ok()?;
@@ -559,7 +567,7 @@ fn enumerate_channel_names() -> Result<Vec<String>, ForensicError> {
     loop {
         let mut used = 0u32;
         // SAFETY: `enum_guard` is valid and `buf` is writable.
-        let res = unsafe { EvtNextChannelPath(enum_guard.raw(), Some(&mut buf), &mut used) };
+        let res = unsafe { EvtNextChannelPath(enum_guard.raw(), Some(&mut buf), &raw mut used) };
         match res {
             Ok(()) => {
                 let len = (used as usize).min(buf.len());
@@ -739,7 +747,7 @@ pub(crate) fn enumerate_sources() -> Result<(Vec<SourceMetadata>, Vec<Diagnostic
     loop {
         let mut used = 0u32;
         // SAFETY: `enum_guard` is valid and `buf` is writable.
-        let res = unsafe { EvtNextPublisherId(enum_guard.raw(), Some(&mut buf), &mut used) };
+        let res = unsafe { EvtNextPublisherId(enum_guard.raw(), Some(&mut buf), &raw mut used) };
         match res {
             Ok(()) => {
                 let len = (used as usize).min(buf.len());
@@ -832,7 +840,7 @@ fn get_publisher_channel_refs(pub_meta: EVT_HANDLE) -> Vec<String> {
     let arr_guard = EvtHandle(arr_h);
     let mut size = 0u32;
     // SAFETY: `arr_guard` is an object array handle returned by `EvtGetPublisherMetadataProperty`.
-    if unsafe { EvtGetObjectArraySize(arr_guard.raw().0, &mut size) }.is_err() {
+    if unsafe { EvtGetObjectArraySize(arr_guard.raw().0, &raw mut size) }.is_err() {
         return Vec::new();
     }
     let mut channels = Vec::new();
@@ -911,7 +919,7 @@ fn open_reg_key(subkey: &str) -> Option<RegKeyHandle> {
             &sub_h,
             None,
             KEY_READ | KEY_WOW64_64KEY,
-            &mut handle,
+            &raw mut handle,
         )
     };
     if code == ERROR_SUCCESS {
@@ -942,7 +950,7 @@ fn reg_handle_last_write(hkey: HKEY) -> Option<DateTime<Utc>> {
             None,
             None,
             None,
-            Some(&mut ft),
+            Some(&raw mut ft),
         )
     };
     if code == ERROR_SUCCESS {
@@ -958,14 +966,14 @@ fn enum_reg_subkeys(hkey: HKEY) -> Vec<String> {
     let mut idx = 0u32;
     let mut buf = vec![0u16; 260];
     loop {
-        let mut len = buf.len() as u32;
+        let mut len = u32::try_from(buf.len()).unwrap_or(u32::MAX);
         // SAFETY: `hkey` is valid; `buf` holds `len` `u16`s.
         let code = unsafe {
             RegEnumKeyExW(
                 hkey,
                 idx,
                 Some(PWSTR(buf.as_mut_ptr())),
-                &mut len,
+                &raw mut len,
                 None,
                 None,
                 None,
@@ -993,7 +1001,16 @@ fn read_reg_string(hkey: HKEY, value_name: &str) -> Option<String> {
     let mut val_type = REG_VALUE_TYPE::default();
     let mut byte_len = 0u32;
     // SAFETY: Query required byte size first.
-    let code = unsafe { RegQueryValueExW(hkey, &name_h, None, Some(&mut val_type), None, Some(&mut byte_len)) };
+    let code = unsafe {
+        RegQueryValueExW(
+            hkey,
+            &name_h,
+            None,
+            Some(&raw mut val_type),
+            None,
+            Some(&raw mut byte_len),
+        )
+    };
     if code != ERROR_SUCCESS || byte_len == 0 {
         return None;
     }
@@ -1007,9 +1024,9 @@ fn read_reg_string(hkey: HKEY, value_name: &str) -> Option<String> {
             hkey,
             &name_h,
             None,
-            Some(&mut val_type),
+            Some(&raw mut val_type),
             Some(buf.as_mut_ptr()),
-            Some(&mut byte_len),
+            Some(&raw mut byte_len),
         )
     };
     if code2 != ERROR_SUCCESS {
@@ -1110,8 +1127,10 @@ mod tests {
                 buf.as_mut_ptr().cast::<u8>(),
                 std::mem::size_of::<EVT_VARIANT>(),
             );
-            assert!(decode_evt_variant(&buf).is_none());
         }
+        // SAFETY: `buf` holds a bitwise-valid `EVT_VARIANT` copy with `Type` marked as array.
+        let decoded = unsafe { decode_evt_variant(&buf) };
+        assert!(decoded.is_none());
     }
 
     #[test]

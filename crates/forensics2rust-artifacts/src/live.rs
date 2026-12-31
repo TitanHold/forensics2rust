@@ -88,7 +88,7 @@ impl Drop for VariantGuard {
     fn drop(&mut self) {
         // SAFETY: `self.0` is a valid initialized `VARIANT` owned by `VariantGuard` and cleared once on drop.
         unsafe {
-            let _ = VariantClear(&mut self.0);
+            let _ = VariantClear(&raw mut self.0);
         }
     }
 }
@@ -98,22 +98,23 @@ fn wmi_get_string(obj: &IWbemClassObject, prop: &str) -> Option<String> {
     wide.push(0);
     let mut var = VariantGuard::new();
     // SAFETY: `wide` is NUL-terminated UTF-16 alive for the call and `var.0` is an initialized `VARIANT` out-parameter.
-    let res = unsafe { obj.Get(PCWSTR(wide.as_ptr()), 0, &mut var.0, None, None) };
+    let res = unsafe { obj.Get(PCWSTR(wide.as_ptr()), 0, &raw mut var.0, None, None) };
     if res.is_err() {
         return None;
     }
-    // SAFETY: `obj.Get` succeeded, so `var.0` holds a valid `VARIANT` whose union field matches its `vt` discriminant.
-    unsafe {
-        if var.0.Anonymous.Anonymous.vt == VT_BSTR {
-            let bstr = &*var.0.Anonymous.Anonymous.Anonymous.bstrVal;
-            let s = bstr.to_string();
-            if s.is_empty() { None } else { Some(s) }
-        } else if var.0.Anonymous.Anonymous.vt == VT_BOOL {
-            let b = var.0.Anonymous.Anonymous.Anonymous.boolVal;
-            Some(if b.as_bool() { "true" } else { "false" }.to_string())
-        } else {
-            None
-        }
+    // SAFETY: `obj.Get` succeeded, so reading `Anonymous` of `var.0` is valid.
+    let inner = unsafe { &var.0.Anonymous.Anonymous };
+    if inner.vt == VT_BSTR {
+        // SAFETY: `vt == VT_BSTR` guarantees `bstrVal` is the active union field.
+        let bstr = unsafe { &inner.Anonymous.bstrVal };
+        let s = bstr.to_string();
+        if s.is_empty() { None } else { Some(s) }
+    } else if inner.vt == VT_BOOL {
+        // SAFETY: `vt == VT_BOOL` guarantees `boolVal` is the active union field.
+        let b = unsafe { inner.Anonymous.boolVal };
+        Some(if b.as_bool() { "true" } else { "false" }.to_string())
+    } else {
+        None
     }
 }
 
@@ -210,7 +211,7 @@ pub fn enumerate_live_shadow_copies() -> Result<Vec<ShadowCopyRecord>, ForensicE
         let mut objs: [Option<IWbemClassObject>; 1] = [None];
         let mut returned: u32 = 0;
         // SAFETY: `enumerator` is a valid `IEnumWbemClassObject`, `objs` is a 1-element out-slice, and `returned` is a valid out-pointer.
-        let hr = unsafe { enumerator.Next(WBEM_INFINITE, &mut objs, &mut returned) };
+        let hr = unsafe { enumerator.Next(WBEM_INFINITE, &mut objs, &raw mut returned) };
         if hr.is_err() {
             return Err(map_wmi_hresult(hr.0, "Win32_ShadowCopy Next"));
         }
@@ -273,8 +274,17 @@ fn get_devprop_string(hdev: HDEVINFO, dev: &SP_DEVINFO_DATA, key: &DEVPROPKEY) -
     let mut buf = vec![0u8; 512];
     let mut req_size = 0u32;
     // SAFETY: `hdev` is a valid `HDEVINFO`, `dev` and `key` are initialized structs, and `buf` provides 512 writable bytes.
-    let res =
-        unsafe { SetupDiGetDevicePropertyW(hdev, dev, key, &mut prop_type, Some(&mut buf), Some(&mut req_size), 0) };
+    let res = unsafe {
+        SetupDiGetDevicePropertyW(
+            hdev,
+            dev,
+            key,
+            &raw mut prop_type,
+            Some(&mut buf),
+            Some(&raw mut req_size),
+            0,
+        )
+    };
     if res.is_err() || prop_type != DEVPROP_TYPE_STRING {
         return None;
     }
@@ -295,8 +305,17 @@ fn get_devprop_filetime(hdev: HDEVINFO, dev: &SP_DEVINFO_DATA, key: &DEVPROPKEY)
     let mut buf = [0u8; 8];
     let mut req_size = 0u32;
     // SAFETY: `hdev` is a valid `HDEVINFO`, `dev` and `key` are initialized structs, and `buf` provides 8 writable bytes for a `FILETIME`.
-    let res =
-        unsafe { SetupDiGetDevicePropertyW(hdev, dev, key, &mut prop_type, Some(&mut buf), Some(&mut req_size), 0) };
+    let res = unsafe {
+        SetupDiGetDevicePropertyW(
+            hdev,
+            dev,
+            key,
+            &raw mut prop_type,
+            Some(&mut buf),
+            Some(&raw mut req_size),
+            0,
+        )
+    };
     if res.is_err() || prop_type != DEVPROP_TYPE_FILETIME || req_size < 8 {
         return None;
     }
@@ -331,18 +350,18 @@ pub fn enumerate_live_usb_snapshot() -> Result<BTreeMap<String, LiveUsbPropSnaps
     let mut idx = 0u32;
     loop {
         let mut dev = SP_DEVINFO_DATA {
-            cbSize: size_of::<SP_DEVINFO_DATA>() as u32,
+            cbSize: u32::try_from(size_of::<SP_DEVINFO_DATA>()).unwrap_or(u32::MAX),
             ..Default::default()
         };
         // SAFETY: `guard.0` is a valid `HDEVINFO` and `dev` has `cbSize` initialized to `size_of::<SP_DEVINFO_DATA>()`.
-        if unsafe { SetupDiEnumDeviceInfo(guard.0, idx, &mut dev) }.is_err() {
+        if unsafe { SetupDiEnumDeviceInfo(guard.0, idx, &raw mut dev) }.is_err() {
             break;
         }
         idx += 1;
 
         let mut id_buf = [0u16; 512];
         // SAFETY: `guard.0` and `dev` are valid from `SetupDiEnumDeviceInfo`, and `id_buf` is a 512-`u16` writable stack buffer.
-        if unsafe { SetupDiGetDeviceInstanceIdW(guard.0, &dev, Some(&mut id_buf), None) }.is_err() {
+        if unsafe { SetupDiGetDeviceInstanceIdW(guard.0, &raw const dev, Some(&mut id_buf), None) }.is_err() {
             continue;
         }
         let end = id_buf.iter().position(|&c| c == 0).unwrap_or(id_buf.len());
@@ -358,7 +377,7 @@ pub fn enumerate_live_usb_snapshot() -> Result<BTreeMap<String, LiveUsbPropSnaps
         let mut status = CM_DEVNODE_STATUS_FLAGS::default();
         let mut problem = CM_PROB::default();
         // SAFETY: `status` and `problem` are valid stack out-pointers and `dev.DevInst` was populated by `SetupDiEnumDeviceInfo`.
-        let cr = unsafe { CM_Get_DevNode_Status(&mut status, &mut problem, dev.DevInst, 0) };
+        let cr = unsafe { CM_Get_DevNode_Status(&raw mut status, &raw mut problem, dev.DevInst, 0) };
         let safe_to_unplug = cr == CR_SUCCESS && (status.0 & DN_REMOVABLE.0) != 0;
 
         let friendly_name = get_devprop_string(guard.0, &dev, &DEVPKEY_Device_FriendlyName);
@@ -474,7 +493,7 @@ unsafe extern "system" fn pnp_notify_callback(
         return 0;
     }
     // SAFETY: `context` was created via `Arc::as_ptr(&state)` in `watch_pnp_events` and `CmNotifyGuard` blocks in `CM_Unregister_Notification` before `state` drops.
-    let state = unsafe { &*(context as *const PnpNotifyState) };
+    let state = unsafe { &*(context.cast::<PnpNotifyState>()) };
     let event_type = if action == CM_NOTIFY_ACTION_DEVICEINTERFACEARRIVAL {
         "Plug"
     } else if action == CM_NOTIFY_ACTION_DEVICEINTERFACEREMOVAL {
@@ -483,14 +502,19 @@ unsafe extern "system" fn pnp_notify_callback(
         return 0;
     };
 
-    // SAFETY: `FilterType == CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE`, so `u.DeviceInterface.SymbolicLink` is the active trailing array inside `eventdata`.
-    let sym_ptr = unsafe { std::ptr::addr_of!((*eventdata).u.DeviceInterface.SymbolicLink).cast::<u16>() };
+    // SAFETY: `eventdata` is non-null and `eventdatasize >= size_of::<CM_NOTIFY_EVENT_DATA>()`.
+    let ev_ref = unsafe { &*eventdata };
+    let iface_ptr = &raw const ev_ref.u.DeviceInterface;
+    // SAFETY: `iface_ptr` points to the initialized `DeviceInterface` member inside `eventdata`.
+    let sym_ptr = unsafe { &raw const (*iface_ptr).SymbolicLink }.cast::<u16>();
     let sym_offset = (sym_ptr as usize).saturating_sub(eventdata as usize);
     let max_units = (eventdatasize as usize).saturating_sub(sym_offset) / 2;
     let mut len = 0usize;
     while len < max_units {
         // SAFETY: `len < max_units`, so `sym_ptr.add(len)` lies within the `eventdatasize`-byte buffer supplied by CfgMgr32.
-        if unsafe { *sym_ptr.add(len) } == 0 {
+        let unit_ptr = unsafe { sym_ptr.add(len) };
+        // SAFETY: `unit_ptr` is aligned and within the `eventdatasize`-byte buffer.
+        if unsafe { *unit_ptr } == 0 {
             break;
         }
         len += 1;
@@ -544,15 +568,22 @@ pub fn watch_pnp_events(duration: Duration) -> Result<Vec<SetupApiUsbEvent>, For
         cvar: Condvar::new(),
     });
     let filter = CM_NOTIFY_FILTER {
-        cbSize: size_of::<CM_NOTIFY_FILTER>() as u32,
+        cbSize: u32::try_from(size_of::<CM_NOTIFY_FILTER>()).unwrap_or(u32::MAX),
         Flags: CM_NOTIFY_FILTER_FLAG_ALL_INTERFACE_CLASSES,
         FilterType: CM_NOTIFY_FILTER_TYPE_DEVICEINTERFACE,
         ..Default::default()
     };
     let mut handle = HCMNOTIFICATION::default();
-    let ctx_ptr = Arc::as_ptr(&state) as *const c_void;
+    let ctx_ptr = Arc::as_ptr(&state).cast::<c_void>();
     // SAFETY: `filter` has `cbSize` set, `ctx_ptr` points to `state` which outlives `_guard` (dropped in reverse declaration order), and `handle` is a valid out-pointer.
-    let cr = unsafe { CM_Register_Notification(&filter, Some(ctx_ptr), Some(pnp_notify_callback), &mut handle) };
+    let cr = unsafe {
+        CM_Register_Notification(
+            &raw const filter,
+            Some(ctx_ptr),
+            Some(pnp_notify_callback),
+            &raw mut handle,
+        )
+    };
     if cr != CR_SUCCESS {
         return Err(ForensicError::parse(
             "PnPNotify",
@@ -639,9 +670,9 @@ pub fn files_share_same_id(a: &File, b: &File) -> bool {
     let mut info_a = BY_HANDLE_FILE_INFORMATION::default();
     let mut info_b = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: `a` holds an open OS file handle valid for `&a`'s borrow and `info_a` is an initialized stack out-struct.
-    let ok_a = unsafe { GetFileInformationByHandle(HANDLE(a.as_raw_handle()), &mut info_a) }.is_ok();
+    let ok_a = unsafe { GetFileInformationByHandle(HANDLE(a.as_raw_handle()), &raw mut info_a) }.is_ok();
     // SAFETY: `b` holds an open OS file handle valid for `&b`'s borrow and `info_b` is an initialized stack out-struct.
-    let ok_b = unsafe { GetFileInformationByHandle(HANDLE(b.as_raw_handle()), &mut info_b) }.is_ok();
+    let ok_b = unsafe { GetFileInformationByHandle(HANDLE(b.as_raw_handle()), &raw mut info_b) }.is_ok();
     ok_a && ok_b
         && info_a.dwVolumeSerialNumber == info_b.dwVolumeSerialNumber
         && info_a.nFileIndexHigh == info_b.nFileIndexHigh

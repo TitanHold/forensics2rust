@@ -6,6 +6,8 @@ use chrono::{DateTime, Utc};
 use crc32fast::Hasher;
 use forensics2rust_core::{DiagnosticWarning, ForensicError, ForensicSource, WarningSeverity, filetime_to_utc};
 use walkdir::WalkDir;
+use zerocopy::little_endian::{U16, U32, U64};
+use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 use crate::binxml::{ChunkCache, decode_binxml_to_xml_with_budget};
 use crate::live;
@@ -16,6 +18,48 @@ use crate::xml::parse_event_xml;
 const FILE_MAGIC: &[u8; 8] = b"ElfFile\0";
 const CHUNK_MAGIC: &[u8; 8] = b"ElfChnk\0";
 const RECORD_MAGIC: [u8; 4] = [0x2A, 0x2A, 0x00, 0x00];
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
+pub struct ElfHeaderRaw {
+    pub magic: [u8; 8],
+    pub oldest_chunk: U64,
+    pub current_chunk_number: U64,
+    pub next_record_id: U64,
+    pub header_size: U32,
+    pub minor_version: U16,
+    pub major_version: U16,
+    pub header_block_size: U16,
+    pub chunk_count: U16,
+    pub _unknown_2c: [u8; 76],
+    pub file_flags: U32,
+    pub checksum: U32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
+pub struct ElfChunkHeaderRaw {
+    pub magic: [u8; 8],
+    pub first_event_record_number: U64,
+    pub last_event_record_number: U64,
+    pub first_event_record_id: U64,
+    pub last_event_record_id: U64,
+    pub header_size: U32,
+    pub last_event_record_data_offset: U32,
+    pub free_space_offset: U32,
+    pub event_records_checksum: U32,
+    pub _unknown_38: [u8; 68],
+    pub checksum: U32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
+pub struct EventRecordHeaderRaw {
+    pub magic: [u8; 4],
+    pub size: U32,
+    pub event_record_id: U64,
+    pub written_time: U64,
+}
 const CHUNK_SIZE: usize = 65_536;
 const CHUNK_HEADER_DATA_OFFSET: usize = 0x200;
 /// Cumulative decoded XML budget across an entire EVTX archive or directory sweep (256 MiB).
@@ -110,23 +154,25 @@ impl EvtxArchive {
             ));
         }
 
-        if &bytes[0..8] != FILE_MAGIC {
+        let (file_hdr, _) = ElfHeaderRaw::ref_from_prefix(bytes)
+            .map_err(|_| ForensicError::parse(source_label, "failed to map EVTX file header"))?;
+        if &file_hdr.magic != FILE_MAGIC {
             return Err(ForensicError::parse(
                 source_label,
                 "invalid EVTX file magic (expected ElfFile\\0)",
             ));
         }
 
-        let oldest_chunk = read_u64_le(bytes, 0x08);
-        let current_chunk_number = read_u64_le(bytes, 0x10);
-        let next_record_id = read_u64_le(bytes, 0x18);
-        let header_size = read_u32_le(bytes, 0x20);
-        let minor_version = read_u16_le(bytes, 0x24);
-        let major_version = read_u16_le(bytes, 0x26);
-        let header_block_size = read_u16_le(bytes, 0x28);
-        let chunk_count = read_u16_le(bytes, 0x2A);
-        let file_flags = read_u32_le(bytes, 0x78);
-        let checksum = read_u32_le(bytes, 0x7C);
+        let oldest_chunk = file_hdr.oldest_chunk.get();
+        let current_chunk_number = file_hdr.current_chunk_number.get();
+        let next_record_id = file_hdr.next_record_id.get();
+        let header_size = file_hdr.header_size.get();
+        let minor_version = file_hdr.minor_version.get();
+        let major_version = file_hdr.major_version.get();
+        let header_block_size = file_hdr.header_block_size.get();
+        let chunk_count = file_hdr.chunk_count.get();
+        let file_flags = file_hdr.file_flags.get();
+        let checksum = file_hdr.checksum.get();
 
         if usize::from(header_block_size) < 128 || bytes.len() < usize::from(header_block_size) {
             return Err(ForensicError::parse(
@@ -194,18 +240,20 @@ impl EvtxArchive {
                 continue;
             }
 
-            if &chunk[0..8] != CHUNK_MAGIC {
+            let (chunk_hdr, _) = ElfChunkHeaderRaw::ref_from_prefix(chunk)
+                .map_err(|_| ForensicError::parse(source_label, format!("failed to map chunk {chunk_index} header")))?;
+            if &chunk_hdr.magic != CHUNK_MAGIC {
                 return Err(ForensicError::parse(
                     source_label,
                     format!("invalid EVTX chunk magic at offset 0x{offset:x}"),
                 ));
             }
 
-            let first_event_record_number = read_u64_le(chunk, 0x08);
-            let last_event_record_number = read_u64_le(chunk, 0x10);
-            let first_event_record_id = read_u64_le(chunk, 0x18);
-            let last_event_record_id = read_u64_le(chunk, 0x20);
-            let chunk_header_size = read_u32_le(chunk, 0x28);
+            let first_event_record_number = chunk_hdr.first_event_record_number.get();
+            let last_event_record_number = chunk_hdr.last_event_record_number.get();
+            let first_event_record_id = chunk_hdr.first_event_record_id.get();
+            let last_event_record_id = chunk_hdr.last_event_record_id.get();
+            let chunk_header_size = chunk_hdr.header_size.get();
             if chunk_header_size < 128 {
                 return Err(ForensicError::parse(
                     source_label,
@@ -213,9 +261,9 @@ impl EvtxArchive {
                 ));
             }
 
-            let raw_free_space = read_u32_le(chunk, 0x30);
-            let event_records_checksum = read_u32_le(chunk, 0x34);
-            let chunk_header_checksum = read_u32_le(chunk, 0x7C);
+            let raw_free_space = chunk_hdr.free_space_offset.get();
+            let event_records_checksum = chunk_hdr.event_records_checksum.get();
+            let chunk_header_checksum = chunk_hdr.checksum.get();
 
             let mut hdr_hasher = Hasher::new();
             hdr_hasher.update(&chunk[0..120]);
@@ -277,20 +325,26 @@ impl EvtxArchive {
             let mut chunk_rec_count = 0usize;
 
             while rec_off.checked_add(28).is_some_and(|end| end <= scan_end) {
-                if chunk[rec_off..rec_off + 4] == [0, 0, 0, 0] && free_space_clamped != scan_end {
+                let (rec_hdr, _) = EventRecordHeaderRaw::ref_from_prefix(&chunk[rec_off..scan_end]).map_err(|_| {
+                    ForensicError::parse(
+                        source_label,
+                        format!("truncated event record header at chunk {chunk_index} offset 0x{rec_off:x}"),
+                    )
+                })?;
+                if rec_hdr.magic == [0, 0, 0, 0] && free_space_clamped != scan_end {
                     // End of dirty/uncommitted records when scanning clamped chunk
                     break;
                 }
-                if chunk[rec_off..rec_off + 4] != RECORD_MAGIC {
+                if rec_hdr.magic != RECORD_MAGIC {
                     return Err(ForensicError::parse(
                         source_label,
                         format!(
                             "invalid event record magic at chunk {chunk_index} offset 0x{rec_off:x}: {:02x?}",
-                            &chunk[rec_off..rec_off + 4]
+                            rec_hdr.magic
                         ),
                     ));
                 }
-                let rec_size = read_u32_le(chunk, rec_off + 4) as usize;
+                let rec_size = rec_hdr.size.get() as usize;
                 let Some(rec_end) = rec_off.checked_add(rec_size).filter(|&end| end <= scan_end) else {
                     return Err(ForensicError::parse(
                         source_label,
@@ -307,7 +361,14 @@ impl EvtxArchive {
                         ),
                     ));
                 }
-                let trailing_size = read_u32_le(chunk, rec_end - 4) as usize;
+                let trailing_size = U32::ref_from_bytes(&chunk[rec_end - 4..rec_end])
+                    .map_err(|_| {
+                        ForensicError::parse(
+                            source_label,
+                            format!("failed to map trailing size at chunk {chunk_index} offset 0x{rec_off:x}"),
+                        )
+                    })?
+                    .get() as usize;
                 if trailing_size != rec_size {
                     return Err(ForensicError::parse(
                         source_label,
@@ -317,8 +378,8 @@ impl EvtxArchive {
                     ));
                 }
 
-                let rec_id = read_u64_le(chunk, rec_off + 8);
-                let written_ft = read_u64_le(chunk, rec_off + 16);
+                let rec_id = rec_hdr.event_record_id.get();
+                let written_ft = rec_hdr.written_time.get();
                 let written_dt = filetime_to_utc(written_ft).unwrap_or(DateTime::<Utc>::UNIX_EPOCH);
 
                 let binxml_start = rec_off + 24;
@@ -766,27 +827,6 @@ fn file_stem_or_unknown(path: &Path) -> String {
         .and_then(|s| s.to_str())
         .map(str::to_string)
         .unwrap_or_else(|| "(unknown)".to_string())
-}
-
-fn read_u16_le(buf: &[u8], off: usize) -> u16 {
-    u16::from_le_bytes([buf[off], buf[off + 1]])
-}
-
-fn read_u32_le(buf: &[u8], off: usize) -> u32 {
-    u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
-}
-
-fn read_u64_le(buf: &[u8], off: usize) -> u64 {
-    u64::from_le_bytes([
-        buf[off],
-        buf[off + 1],
-        buf[off + 2],
-        buf[off + 3],
-        buf[off + 4],
-        buf[off + 5],
-        buf[off + 6],
-        buf[off + 7],
-    ])
 }
 
 #[cfg(test)]

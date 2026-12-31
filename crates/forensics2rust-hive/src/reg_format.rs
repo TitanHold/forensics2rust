@@ -121,13 +121,7 @@ fn format_hex_wrapped(prefix: &str, bytes: &[u8]) -> String {
 }
 
 fn latin1_nul_bytes(s: &str) -> Vec<u8> {
-    let mut out: Vec<u8> = s
-        .chars()
-        .map(|c| {
-            let code = u32::from(c);
-            if code <= 0xFF { code as u8 } else { b'?' }
-        })
-        .collect();
+    let mut out: Vec<u8> = s.chars().map(|c| u8::try_from(u32::from(c)).unwrap_or(b'?')).collect();
     out.push(0);
     out
 }
@@ -248,10 +242,7 @@ pub fn encode_reg_text(text: &str, format: RegExportFormat, utf8_output: bool) -
         }
         RegExportFormat::Regedit4 => text
             .chars()
-            .map(|c| {
-                let code = u32::from(c);
-                if code <= 0xFF { code as u8 } else { b'?' }
-            })
+            .map(|c| u8::try_from(u32::from(c)).unwrap_or(b'?'))
             .collect(),
     }
 }
@@ -298,7 +289,7 @@ pub fn export_hive(hive: &RegfHive, options: &RegExportOptions) -> RegExportResu
         let block_bytes = encode_reg_text(&block, options.format, options.utf8_output).len() as u64;
         text.push_str(&block);
         keys_exported += 1;
-        values_exported += val_count as usize;
+        values_exported += usize::try_from(val_count).unwrap_or(usize::MAX);
         per_key.push(RegExportKeyStats {
             key_path: full_path,
             values_exported: val_count,
@@ -333,8 +324,8 @@ pub fn export_hive(hive: &RegfHive, options: &RegExportOptions) -> RegExportResu
             let block_bytes = encode_reg_text(&block, options.format, options.utf8_output).len() as u64;
             text.push_str(&block);
             keys_exported += 1;
-            values_exported += val_count as usize;
-            recovered_cells += cells_for_key as usize;
+            values_exported += usize::try_from(val_count).unwrap_or(usize::MAX);
+            recovered_cells += usize::try_from(cells_for_key).unwrap_or(usize::MAX);
             per_key.push(RegExportKeyStats {
                 key_path: full_path,
                 values_exported: val_count,

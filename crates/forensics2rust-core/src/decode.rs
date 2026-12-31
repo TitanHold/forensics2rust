@@ -15,9 +15,9 @@ const OLE_EPOCH_UNIX_SECS: i128 = -2_209_161_600;
 
 const fn build_crc32_table() -> [u32; 256] {
     let mut table = [0u32; 256];
-    let mut i = 0usize;
+    let mut i = 0u32;
     while i < 256 {
-        let mut crc = i as u32;
+        let mut crc = i;
         let mut j = 0;
         while j < 8 {
             if crc & 1 != 0 {
@@ -27,7 +27,7 @@ const fn build_crc32_table() -> [u32; 256] {
             }
             j += 1;
         }
-        table[i] = crc;
+        table[i as usize] = crc;
         i += 1;
     }
     table
@@ -45,7 +45,7 @@ pub fn filetime_to_utc(ft: u64) -> Option<DateTime<Utc>> {
     }
     let delta_100ns = (ft as i128) - (WINDOWS_EPOCH_OFFSET_100NS as i128);
     let secs = i64::try_from(delta_100ns.div_euclid(10_000_000)).ok()?;
-    let nanos = (delta_100ns.rem_euclid(10_000_000) * 100) as u32;
+    let nanos = u32::try_from(delta_100ns.rem_euclid(10_000_000) * 100).ok()?;
     DateTime::from_timestamp(secs, nanos)
 }
 
@@ -56,10 +56,7 @@ pub fn utc_to_filetime(dt: DateTime<Utc>) -> Option<u64> {
     let secs = i128::from(dt.timestamp());
     let nanos = i128::from(dt.timestamp_subsec_nanos());
     let total_100ns = secs * 10_000_000 + (nanos / 100) + i128::from(WINDOWS_EPOCH_OFFSET_100NS);
-    if total_100ns < 0 || total_100ns > i128::from(i64::MAX) {
-        return None;
-    }
-    Some(total_100ns as u64)
+    u64::try_from(total_100ns).ok()
 }
 
 /// Converts a Windows OLE Automation `DATE` (`f64` days since `1899-12-30T00:00:00Z`,
@@ -75,12 +72,14 @@ pub fn ole_automation_date_to_utc(days: f64) -> Option<DateTime<Utc>> {
     if !days.is_finite() || days.abs() > 3_652_059.0 {
         return None;
     }
+    #[allow(clippy::cast_possible_truncation)]
     let whole_days = days.trunc() as i128;
     let frac_days = days.fract().abs();
+    #[allow(clippy::cast_possible_truncation)]
     let frac_ns = (frac_days * 86_400_000_000_000.0).round() as i128;
     let total_ns = (OLE_EPOCH_UNIX_SECS + whole_days * 86_400) * 1_000_000_000 + frac_ns;
     let secs = i64::try_from(total_ns.div_euclid(1_000_000_000)).ok()?;
-    let nanos = total_ns.rem_euclid(1_000_000_000) as u32;
+    let nanos = u32::try_from(total_ns.rem_euclid(1_000_000_000)).ok()?;
     DateTime::from_timestamp(secs, nanos)
 }
 

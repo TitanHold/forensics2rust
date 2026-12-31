@@ -18,6 +18,7 @@ regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
+zerocopy.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
@@ -30,6 +31,7 @@ windows = { workspace = true, features = [
 
 [dev-dependencies]
 tempfile.workspace = true
+proptest.workspace = true
 
 [lints]
 workspace = true

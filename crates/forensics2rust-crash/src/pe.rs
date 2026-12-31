@@ -283,7 +283,7 @@ impl PeImageExports {
             };
 
             exports.push(PeExport {
-                ordinal: ordinal_base.saturating_add(ord_idx as u32),
+                ordinal: ordinal_base.saturating_add(u32::try_from(ord_idx).unwrap_or(u32::MAX)),
                 rva: func_rva,
                 name,
                 forwarder,

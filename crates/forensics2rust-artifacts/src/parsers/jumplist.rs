@@ -147,7 +147,9 @@ pub fn parse_destlist(bytes: &[u8]) -> Result<Vec<DestListEntry>, ForensicError>
                 .ok_or_else(|| ForensicError::parse("DestList", "truncated v1 DestList path"))?;
             let path = read_utf16_le(&bytes[str_start..str_end]);
             let count = if access_score.is_finite() {
-                access_score.round().max(0.0) as u32
+                #[allow(clippy::cast_possible_truncation)]
+                let rounded = access_score.clamp(0.0, u32::MAX as f32).round() as u32;
+                rounded
             } else {
                 0
             };

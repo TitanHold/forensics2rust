@@ -1,3 +1,6 @@
+#![forbid(unsafe_code)]
+#![allow(clippy::cast_possible_truncation)]
+
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 

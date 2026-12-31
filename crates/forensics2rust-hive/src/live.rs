@@ -154,7 +154,7 @@ mod imp {
             wide.push(0);
             let mut out = HKEY::default();
             // SAFETY: `parent` is a valid open or predefined `HKEY`, `wide` is NUL-terminated UTF-16 alive for the call, and `out` is a valid stack out-pointer.
-            let err = unsafe { RegOpenKeyExW(parent, PCWSTR(wide.as_ptr()), None, sam, &mut out) };
+            let err = unsafe { RegOpenKeyExW(parent, PCWSTR(wide.as_ptr()), None, sam, &raw mut out) };
             if err == ERROR_SUCCESS {
                 Ok(Self {
                     handle: out,
@@ -218,14 +218,14 @@ mod imp {
                 None,
                 None,
                 None,
-                Some(&mut subkey_count),
-                Some(&mut max_subkey_len),
+                Some(&raw mut subkey_count),
+                Some(&raw mut max_subkey_len),
                 None,
-                Some(&mut value_count),
-                Some(&mut max_val_name_len),
-                Some(&mut max_val_data_len),
+                Some(&raw mut value_count),
+                Some(&raw mut max_val_name_len),
+                Some(&raw mut max_val_data_len),
                 None,
-                Some(&mut last_write),
+                Some(&raw mut last_write),
             )
         };
         if err != ERROR_SUCCESS {
@@ -239,9 +239,9 @@ mod imp {
 
         let mut idx: u32 = 0;
         loop {
-            let mut name_len = name_buf.len() as u32;
+            let mut name_len = u32::try_from(name_buf.len()).unwrap_or(u32::MAX);
             let mut val_type: u32 = 0;
-            let mut data_len = data_buf.len() as u32;
+            let mut data_len = u32::try_from(data_buf.len()).unwrap_or(u32::MAX);
 
             // SAFETY: `key.handle` is a valid `HKEY`, `name_buf` has `name_len` writable `u16` elements, and `data_buf` has `data_len` writable bytes.
             let v_err = unsafe {
@@ -249,11 +249,11 @@ mod imp {
                     key.handle,
                     idx,
                     Some(PWSTR(name_buf.as_mut_ptr())),
-                    &mut name_len,
+                    &raw mut name_len,
                     None,
-                    Some(&mut val_type),
+                    Some(&raw mut val_type),
                     Some(data_buf.as_mut_ptr()),
-                    Some(&mut data_len),
+                    Some(&raw mut data_len),
                 )
             };
 
@@ -311,14 +311,14 @@ mod imp {
         let mut idx: u32 = 0;
 
         loop {
-            let mut name_len = name_buf.len() as u32;
+            let mut name_len = u32::try_from(name_buf.len()).unwrap_or(u32::MAX);
             // SAFETY: `key.handle` is a valid `HKEY` and `name_buf` has `name_len` writable `u16` elements.
             let err = unsafe {
                 RegEnumKeyExW(
                     key.handle,
                     idx,
                     Some(PWSTR(name_buf.as_mut_ptr())),
-                    &mut name_len,
+                    &raw mut name_len,
                     None,
                     None,
                     None,
