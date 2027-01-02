@@ -74,10 +74,8 @@ proptest = "1.12.0"
 
 # Surface / GUI / CLI (verified offline)
 clap = { version = "4.6", features = ["derive"] }
-iced = { version = "0.14", default-features = false, features = ["tiny-skia", "crisp", "web-colors", "tokio", "linux-theme-detection", "x11", "wayland"] }
+iced = { version = "0.14", default-features = false, features = ["tiny-skia", "crisp", "web-colors", "tokio", "fira-sans", "x11", "wayland"] }
 tokio = "1.54"
-rfd = "0.18"
-arboard = "3.7"
 ctrlc = "3.5"
 
 # Windows OS APIs (verified offline)
