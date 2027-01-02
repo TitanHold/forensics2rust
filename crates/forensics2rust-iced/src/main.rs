@@ -46,6 +46,7 @@ fn default_suite_config(dark_mode: bool) -> IcedSuiteConfig {
         app_title: format!("Forensics2Rust Iced Console ({} tools)", FORENSIC_TOOL_CATALOG.len()),
         dark_mode,
         window_size: (1360.0, 860.0),
+        forensic_clipboard_locked: true,
     }
 }
 
